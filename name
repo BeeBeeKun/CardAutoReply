@@ -1,0 +1,27 @@
+name: Build Rootless DEB
+
+on: [push, workflow_dispatch]
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Theos
+        run: |
+          git clone --recursive https://github.com/theos/theos.git ~/theos
+          curl -fsSL https://raw.githubusercontent.com/theos/sdks/master/iPhoneOS16.5.sdk.tar.xz | tar -xJ -C ~/theos/sdks
+
+      - name: Build Package
+        run: |
+          export THEOS=~/theos
+          chmod +x build.sh
+          ./build.sh package rootless
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CardAutoReply-Rootless
+          path: packages/*.deb
