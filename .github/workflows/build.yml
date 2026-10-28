@@ -1,24 +1,28 @@
 name: Build Rootless DEB
 
-on: [push, workflow_dispatch]
+on:
+  workflow_dispatch:
+  push:
 
 jobs:
   build:
     runs-on: macos-14
     steps:
-      - name: Checkout
+      - name: Checkout Code
         uses: actions/checkout@v4
 
-      - name: Install Theos
+      - name: Setup Theos & SDKs
         run: |
           git clone --recursive https://github.com/theos/theos.git ~/theos
-          curl -fsSL https://raw.githubusercontent.com/theos/sdks/master/iPhoneOS16.5.sdk.tar.xz | tar -xJ -C ~/theos/sdks
+          rm -rf ~/theos/sdks
+          git clone --depth=1 https://github.com/theos/sdks.git ~/theos/sdks
 
-      - name: Build Package
+      - name: Build Rootless Package
         run: |
           export THEOS=~/theos
-          chmod +x build.sh
-          ./build.sh package rootless
+          export THEOS_PACKAGE_SCHEME=rootless
+          export DEVELOPER_DIR=/Library/Developer/CommandLineTools
+          make package FINALPACKAGE=1
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
