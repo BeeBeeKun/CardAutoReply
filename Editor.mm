@@ -383,9 +383,8 @@ static UIImage *AHRSymbol(NSString *name, CGFloat size) {
 
 #pragma mark - 规则列表主页
 
-@interface AHRCardAutoReplyEditor : UITableViewController
+@interface AHRCardAutoReplyEditor ()
 @property (nonatomic, strong) NSMutableArray<NSMutableDictionary *> *rules;
-+ (void)present;
 @end
 
 static UIViewController *AHRTopVC(void);
