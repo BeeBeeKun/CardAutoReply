@@ -253,7 +253,7 @@ static void AHRHandleSendCard(UIView *panelView) {
                     NSLog(@"[CardAutoReply] 面板「发送卡片」被点击");
                     AHRHandleSendCard(weakSelf);
                 };
-                [newArr addObject:mSend];
+                [newArr insertObject:mSend atIndex:0];
                 modified = YES;
             }
         }
@@ -289,7 +289,8 @@ static void AHRHandleSendCard(UIView *panelView) {
                         ((void(*)(id, SEL))objc_msgSend)(ed, @selector(present));
                     }
                 };
-                [newArr addObject:mSet];
+                NSUInteger insIdx = (newArr.count > 1) ? 1 : newArr.count;
+                [newArr insertObject:mSet atIndex:insIdx];
                 modified = YES;
             }
         }
@@ -301,6 +302,11 @@ static void AHRHandleSendCard(UIView *panelView) {
     } @catch (NSException *e) {
         NSLog(@"[CardAutoReply] ahr_inject 异常: %@", e);
     }
+}
+
+- (void)setChatPanelModelArray:(NSArray *)arr {
+    %orig;
+    [self ahr_inject:@"setChatPanelModelArray"];
 }
 
 - (void)reloadData {
