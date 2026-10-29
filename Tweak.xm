@@ -375,6 +375,72 @@ static void AHRHandleIncoming(NSString *convId, NSString *text) {
 
 %end
 
+#pragma mark - 抓包与转储工具
+
+static void AHRDumpMessage(id m) {
+    if (!m) return;
+    @try {
+        long long mType = 0;
+        if ([m respondsToSelector:@selector(messageType)]) {
+            mType = ((long long(*)(id, SEL))objc_msgSend)(m, @selector(messageType));
+        }
+
+        id content = nil;
+        if ([m respondsToSelector:@selector(content)]) {
+            content = ((id(*)(id, SEL))objc_msgSend)(m, @selector(content));
+        }
+
+        id ext = nil;
+        if ([m respondsToSelector:@selector(ext)]) {
+            ext = ((id(*)(id, SEL))objc_msgSend)(m, @selector(ext));
+        }
+
+        id localExt = nil;
+        if ([m respondsToSelector:@selector(localExt)]) {
+            localExt = ((id(*)(id, SEL))objc_msgSend)(m, @selector(localExt));
+        }
+
+        NSMutableDictionary *dump = [NSMutableDictionary dictionary];
+        dump[@"messageType"] = @(mType);
+        dump[@"sender"] = [m respondsToSelector:@selector(sender)] ? @(((long long(*)(id, SEL))objc_msgSend)(m, @selector(sender))) : @(0);
+        dump[@"convId"] = [m respondsToSelector:@selector(belongingConversationIdentifier)] ? (((id(*)(id, SEL))objc_msgSend)(m, @selector(belongingConversationIdentifier)) ?: @"") : @"";
+        dump[@"content"] = content ?: @"";
+        dump[@"ext"] = ext ?: @"";
+        dump[@"localExt"] = localExt ?: @"";
+
+        NSString *jsonStr = nil;
+        @try {
+            if ([NSJSONSerialization isValidJSONObject:dump]) {
+                NSData *data = [NSJSONSerialization dataWithJSONObject:dump options:NSJSONWritingPrettyPrinted error:nil];
+                jsonStr = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+            }
+        } @catch (__unused NSException *e) {}
+
+        if (!jsonStr) {
+            jsonStr = [NSString stringWithFormat:@"type=%lld\ncontent=%@\next=%@\nlocalExt=%@", mType, content, ext, localExt];
+        }
+
+        NSLog(@"\n========== [抓包卡片 DUMP START] ==========\n%@\n========== [抓包卡片 DUMP END] ==========\n", jsonStr);
+
+        // 同步追加写入沙盒 card_dump.txt，方便用 Filza 直接查看
+        @try {
+            NSString *docs = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
+            NSString *filePath = [docs stringByAppendingPathComponent:@"card_dump.txt"];
+            NSString *logLine = [NSString stringWithFormat:@"\n--- [%@] ---\n%@\n", [NSDate date], jsonStr];
+            NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:filePath];
+            if (!fh) {
+                [logLine writeToFile:filePath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+            } else {
+                [fh seekToEndOfFile];
+                [fh writeData:[logLine dataUsingEncoding:NSUTF8StringEncoding]];
+                [fh closeFile];
+            }
+        } @catch (__unused NSException *e) {}
+    } @catch (NSException *e) {
+        NSLog(@"[CardAutoReply] Dump 失败: %@", e);
+    }
+}
+
 #pragma mark - Hook: 全局收私信
 
 %hook TIMXOThirdPartyConversationNotifier
@@ -388,6 +454,9 @@ static void AHRHandleIncoming(NSString *convId, NSString *text) {
 
         for (id m in (NSArray *)messages) {
             @try {
+                // 【核心抓包入口】先对收到的任意消息进行无死角 Dump，无论是否为文本
+                AHRDumpMessage(m);
+
                 // 排除自己发出的消息
                 long long senderUid = 0;
                 if ([m respondsToSelector:@selector(sender)]) {
