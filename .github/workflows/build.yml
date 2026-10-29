@@ -1,30 +1,51 @@
-name: Build Rootless DEB
+name: Build CardAutoReply
 
 on:
   workflow_dispatch:
   push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
 
 jobs:
   build:
-    runs-on: ubuntu-22.04
+    name: Build DEB & Dylib
+    runs-on: macos-14
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
 
-      - name: Install Theos & Toolchain on Linux
+      - name: Setup Theos & iOS SDKs
         run: |
-          bash -c "$(curl -fsSL https://raw.githubusercontent.com/theos/theos/master/bin/install-theos)"
+          git clone --recursive https://github.com/theos/theos.git ~/theos
           rm -rf ~/theos/sdks
           git clone --depth=1 https://github.com/theos/sdks.git ~/theos/sdks
+          chmod +x ./build.sh
 
-      - name: Build Rootless Package
+      - name: Build Rootless DEB (Dopamine / TrollStore)
         run: |
-          export THEOS=~/theos
-          export PATH="$THEOS/bin:$PATH"
-          make package THEOS_PACKAGE_SCHEME=rootless FINALPACKAGE=1
+          ./build.sh package rootless FINALPACKAGE=1
+          mkdir -p output/rootless
+          cp packages/*.deb output/rootless/
+          mkdir -p output/dylib
+          find .theos/ -name "*.dylib" -exec cp {} output/dylib/ \; 2>/dev/null || true
 
-      - name: Upload Artifact
+      - name: Build Rootful DEB (Legacy Jailbreak)
+        run: |
+          ./build.sh clean
+          ./build.sh package FINALPACKAGE=1
+          mkdir -p output/rootful
+          cp packages/*.deb output/rootful/
+
+      - name: Display Artifacts
+        run: |
+          echo "=== Built Artifacts ==="
+          ls -la output/rootless/
+          ls -la output/rootful/
+          ls -la output/dylib/ 2>/dev/null || true
+
+      - name: Upload Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: CardAutoReply-Rootless
-          path: packages/*.deb
+          name: CardAutoReply-Build
+          path: output/

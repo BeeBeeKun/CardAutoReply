@@ -6,22 +6,7 @@
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 
-// —— 与 Tweak.xm 共享的存储 ——
-static NSString * const kAHRDefaults    = @"AHRCardAutoReply.rules";
-static NSString * const kAHREnabled     = @"AHRCardAutoReply.enabled";
-static NSString * const kAHRCooldownMin = @"AHRCardAutoReply.cooldownMin";
-static NSString * const kR_keyword = @"keyword";
-static NSString * const kR_cover   = @"cover";
-static NSString * const kR_title   = @"title";
-static NSString * const kR_desc    = @"desc";
-static NSString * const kR_link    = @"link";
-static NSString * const kR_exact   = @"exact";   // 1=精准 0=模糊
-
-@interface AHRStore : NSObject
-+ (BOOL)enabled; + (void)setEnabled:(BOOL)e;
-+ (NSInteger)cooldownMinutes; + (void)setCooldownMinutes:(NSInteger)m;
-+ (NSMutableArray *)rules; + (void)saveRules:(NSArray *)rules;
-@end
+#import "CardAutoReply.h"
 
 #pragma mark - 视觉工具
 
@@ -135,6 +120,13 @@ static UIImage *AHRSymbol(NSString *name, CGFloat size) {
     [stack addArrangedSubview:[self fieldRowKey:kR_desc    icon:@"text.alignleft" title:@"描述" placeholder:@"卡片描述" keyboard:UIKeyboardTypeDefault]];
     [stack addArrangedSubview:[self fieldRowKey:kR_cover   icon:@"photo" title:@"封面 URL" placeholder:@"https://…" keyboard:UIKeyboardTypeURL]];
     [stack addArrangedSubview:[self fieldRowKey:kR_link    icon:@"link" title:@"跳转链接" placeholder:@"https://…" keyboard:UIKeyboardTypeURL]];
+
+    UIButton *testBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    [testBtn setTitle:@"🚀 发送此卡片到当前聊天" forState:UIControlStateNormal];
+    [testBtn setTitleColor:AHRAccent() forState:UIControlStateNormal];
+    testBtn.titleLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
+    [testBtn addTarget:self action:@selector(testSendCurrentCard) forControlEvents:UIControlEventTouchUpInside];
+    [stack addArrangedSubview:testBtn];
 
     if (self.onDelete) {
         UIButton *del = [UIButton buttonWithType:UIButtonTypeSystem];
@@ -324,6 +316,25 @@ static UIImage *AHRSymbol(NSString *name, CGFloat size) {
 - (void)deleteRule {
     if (self.onDelete) self.onDelete();
     [self.navigationController popViewControllerAnimated:YES];
+}
+
+- (void)testSendCurrentCard {
+    NSString *cid = AHRGetActiveConversationID();
+    if (!cid || cid.length == 0) {
+        UIAlertController *a = [UIAlertController alertControllerWithTitle:@"未检测到当前会话"
+            message:@"请先在任一私信聊天中打开设置，插件才能捕获到会话ID并直接测试发送。" preferredStyle:UIAlertControllerStyleAlert];
+        [a addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDefault handler:nil]];
+        [self presentViewController:a animated:YES completion:nil];
+        return;
+    }
+    for (NSString *k in self.fields) {
+        self.rule[k] = self.fields[k].text ?: @"";
+    }
+    AHRSendCard(cid, self.rule);
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"已调用发送"
+        message:[NSString stringWithFormat:@"已向会话 %@ 尝试发送该卡片！请返回聊天查看。", cid] preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:a animated:YES completion:nil];
 }
 - (BOOL)textFieldShouldReturn:(UITextField *)tf { [tf resignFirstResponder]; return YES; }
 - (void)textFieldDidBeginEditing:(UITextField *)tf {
