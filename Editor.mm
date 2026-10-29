@@ -114,12 +114,12 @@ static UIImage *AHRSymbol(NSString *name, CGFloat size) {
     [stack addArrangedSubview:[self buildPreviewCard]];
 
     // 字段
-    [stack addArrangedSubview:[self fieldRowKey:kR_keyword icon:@"number" title:@"关键词" placeholder:@"多个词用，、,分隔｜留空=默认" keyboard:UIKeyboardTypeDefault]];
+    [stack addArrangedSubview:[self fieldRowKey:kR_keyword icon:@"number" title:@"关键词" placeholder:@"多个词用，、,分隔｜留空=默认兜底" keyboard:UIKeyboardTypeDefault]];
     [stack addArrangedSubview:[self matchModeRow]];
-    [stack addArrangedSubview:[self fieldRowKey:kR_title   icon:@"textformat" title:@"标题" placeholder:@"卡片标题" keyboard:UIKeyboardTypeDefault]];
-    [stack addArrangedSubview:[self fieldRowKey:kR_desc    icon:@"text.alignleft" title:@"描述" placeholder:@"卡片描述" keyboard:UIKeyboardTypeDefault]];
-    [stack addArrangedSubview:[self fieldRowKey:kR_cover   icon:@"photo" title:@"封面 URL" placeholder:@"https://…" keyboard:UIKeyboardTypeURL]];
-    [stack addArrangedSubview:[self fieldRowKey:kR_link    icon:@"link" title:@"跳转链接" placeholder:@"https://…" keyboard:UIKeyboardTypeURL]];
+    [stack addArrangedSubview:[self fieldRowKey:kR_title   icon:@"textformat" title:@"标题" placeholder:@"留空默认: 点击领取资料" keyboard:UIKeyboardTypeDefault]];
+    [stack addArrangedSubview:[self fieldRowKey:kR_desc    icon:@"text.alignleft" title:@"描述" placeholder:@"留空默认: 已认证" keyboard:UIKeyboardTypeDefault]];
+    [stack addArrangedSubview:[self fieldRowKey:kR_cover   icon:@"photo" title:@"封面 URL" placeholder:@"留空使用官方CDN高权重图片" keyboard:UIKeyboardTypeURL]];
+    [stack addArrangedSubview:[self fieldRowKey:kR_link    icon:@"link" title:@"跳转链接" placeholder:@"微信获客助手/外链/aweme:// (自动转免风险内嵌)" keyboard:UIKeyboardTypeURL]];
 
     UIButton *testBtn = [UIButton buttonWithType:UIButtonTypeSystem];
     [testBtn setTitle:@"🚀 发送此卡片到当前聊天" forState:UIControlStateNormal];
