@@ -19,9 +19,13 @@ fi
 
 cd "$(dirname "$0")"
 
-if [ "$2" = "rootless" ] || [ "$1" = "rootless" ]; then
-  export THEOS_PACKAGE_SCHEME=rootless
-  set -- "${@/rootless/}"
-fi
+new_args=()
+for arg in "$@"; do
+  if [ "$arg" = "rootless" ]; then
+    export THEOS_PACKAGE_SCHEME=rootless
+  else
+    new_args+=("$arg")
+  fi
+done
 
-exec make "$@"
+exec make "${new_args[@]}"

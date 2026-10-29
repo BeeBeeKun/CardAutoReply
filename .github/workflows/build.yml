@@ -33,6 +33,7 @@ jobs:
       - name: Build Rootful DEB (Legacy Jailbreak)
         run: |
           ./build.sh clean
+          rm -rf packages
           ./build.sh package FINALPACKAGE=1
           mkdir -p output/rootful
           cp packages/*.deb output/rootful/
