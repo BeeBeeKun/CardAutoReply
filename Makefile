@@ -9,5 +9,6 @@ TWEAK_NAME = CardAutoReply
 CardAutoReply_FILES = Tweak.xm Editor.mm PanelIntegration.xm
 CardAutoReply_CFLAGS = -fobjc-arc -Wno-deprecated-declarations -Wno-unused-variable -Wno-unused-but-set-variable -Wno-error
 CardAutoReply_FRAMEWORKS = UIKit Foundation
+CardAutoReply_LIBRARIES = sqlite3
 
 include $(THEOS_MAKE_PATH)/tweak.mk

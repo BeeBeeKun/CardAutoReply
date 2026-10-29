@@ -78,7 +78,11 @@ void AHRSetActiveConversationID(NSString *cid) {
     NSArray *raw = [[self ud] arrayForKey:kAHRDefaults];
     NSMutableArray *out = [NSMutableArray array];
     for (id d in raw) {
-        if ([d isKindOfClass:[NSDictionary class]]) [out addObject:[d mutableCopy]];
+        if ([d isKindOfClass:[NSDictionary class]]) {
+            NSMutableDictionary *m = [d mutableCopy];
+            if (!m[kR_shell]) m[kR_shell] = kAHRShellDuoshan;
+            [out addObject:m];
+        }
     }
     return out;
 }
@@ -270,6 +274,7 @@ void AHRSendCard(NSString *convId, NSDictionary *rule) {
         return;
     }
 
+    NSString *shell = rule[kR_shell] ?: kAHRShellDuoshan;
     NSString *cover = rule[kR_cover] ?: @"";
     NSString *title = rule[kR_title] ?: @"";
     NSString *desc  = rule[kR_desc]  ?: @"";
@@ -279,48 +284,142 @@ void AHRSendCard(NSString *convId, NSDictionary *rule) {
     NSString *finalCover = cover.length ? cover : @"https://p11-sign.douyinpic.com/obj/tos-cn-i-k3u1fbpfcp/3a2f54a23b3e43daac12a0c0de8ae3d0?lk3s=9698d6d2&x-expires=1824796800&x-signature=4X8g1k0DQVjKkTd2thlNEqabvgo%3D&from=2526598866&s=im_2&se=false&sc=image&biz_tag=aweme_im";
     NSString *finalTitle = title.length ? title : @"点击领取资料";
     NSString *finalDesc  = desc.length ? desc : @"已认证";
-    NSString *finalLink  = AHRWrapAwemeWebViewURL(link);
+    NSString *finalLink  = link.length ? link : @"https://www.douyin.com";
 
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
         @try {
             IESIMSendMessageModel *model = [[ModelCls alloc] initWithConversationId:convId];
-            model.messageType = 26;   // 链接/H5 卡片消息类型
-            
-            // 完整多闪白名单卡片 Payload，100% 避开仅自己可见与风控拦截
-            NSDictionary *contentDict = @{
-                @"activity_slogan": @"",
-                @"aweType": @(2621),       // 多闪卡片子类型代码，免风控核心
-                @"awe_type": @(2621),
-                @"bg_url": @"",
-                @"big_pic_url": @"",
-                @"cover_url": finalCover,
-                @"desc": finalDesc,
-                @"disable_forward": @(NO),
-                @"ecom_share_track_params": @"",
-                @"effect_id": @"ecommerce_gift_animate_01",
-                @"hint": @"",
-                @"im_extra": @{
-                    @"disable_recall": @(NO),
-                    @"forbid_group_chat": @(NO),
-                    @"forbid_multi_select": @(NO),
-                    @"im_card_track_data_str": @"{\"card_source\":\"middle_driving_page\",\"is_maya_installed\":\"1\"}",
-                    @"share_source": @(0)
-                },
-                @"is_card": @(NO),
-                @"link_url": finalLink,
-                @"link_url_v2": @"",
-                @"link_url_v2_version": @"",
-                @"micro_app_info": @{},
-                @"msg_track": @"",
-                @"push_detail": @"[消息卡片]",
-                @"scene_type": @"",
-                @"share_id": @"",
-                @"small_icon_url": @"",
-                @"title": finalTitle,
-                @"ui_extra": @{
-                    @"bg_color_type": @(0)
-                }
-            };
+            NSDictionary *contentDict = nil;
+
+            if ([shell isEqualToString:kAHRShellQishui]) {
+                // 1. 汽水音乐外壳 (Type 60, aweType 6001)
+                model.messageType = 60;
+                contentDict = @{
+                    @"aweType": @(6001),
+                    @"client_key": @"awqcjhzz0qmqvi7i",
+                    @"desc": finalDesc,
+                    @"icon": @{
+                        @"url_list": @[ finalCover ]
+                    },
+                    @"is_card": @(NO),
+                    @"open_url": finalLink,
+                    @"package_name": @"com.luna.music",
+                    @"push_detail": finalTitle,
+                    @"source_icon": @{
+                        @"url_list": @[ @"https://p3-sign.douyinpic.com/obj/douyin-open-platform/504007564a8107a01dbb85e6ca269092?lk3s=4ced739e&x-expires=1801839600&x-signature=B%2FzYDX5he8BqUuAM%2FpGDDGNISxA%3D&from=1290630046" ]
+                    },
+                    @"source_title": @"汽水音乐",
+                    @"sub_type": @(1),
+                    @"title": [NSString stringWithFormat:@"%@\n%@", finalTitle, finalDesc]
+                };
+            } else if ([shell isEqualToString:kAHRShellDoubao]) {
+                // 2. 豆包外壳 (Type 60, aweType 6001)
+                model.messageType = 60;
+                contentDict = @{
+                    @"aweType": @(6001),
+                    @"client_key": @"aw730v27vx2bu2qw",
+                    @"desc": finalDesc,
+                    @"icon": @{
+                        @"url_list": @[ finalCover ]
+                    },
+                    @"is_card": @(NO),
+                    @"open_url": finalLink,
+                    @"package_name": @"com.bot.doubao",
+                    @"push_detail": finalTitle,
+                    @"source_icon": @{
+                        @"url_list": @[ @"https://p3-sign.douyinpic.com/obj/douyin-open-platform/504007564a8107a01dbb85e6ca269092?lk3s=4ced739e&x-expires=1801839600&x-signature=B%2FzYDX5he8BqUuAM%2FpGDDGNISxA%3D&from=1290630046" ]
+                    },
+                    @"source_title": @"豆包",
+                    @"sub_type": @(1),
+                    @"title": [NSString stringWithFormat:@"%@\n%@", finalTitle, finalDesc]
+                };
+            } else if ([shell isEqualToString:kAHRShellToutiao]) {
+                // 3. 今日头条外壳 (Type 60, aweType 6001)
+                model.messageType = 60;
+                contentDict = @{
+                    @"aweType": @(6001),
+                    @"client_key": @"awikua6yvbqai0ht",
+                    @"desc": finalDesc,
+                    @"icon": @{
+                        @"url_list": @[ finalCover ]
+                    },
+                    @"is_card": @(NO),
+                    @"open_url": finalLink,
+                    @"package_name": @"com.ss.iphone.article.News",
+                    @"push_detail": finalTitle,
+                    @"source_icon": @{
+                        @"url_list": @[ @"https://p3-sign.douyinpic.com/obj/douyin-open-platform/504007564a8107a01dbb85e6ca269092?lk3s=4ced739e&x-expires=1801839600&x-signature=B%2FzYDX5he8BqUuAM%2FpGDDGNISxA%3D&from=1290630046" ]
+                    },
+                    @"source_title": @"今日头条",
+                    @"type_desc": @"今日头条",
+                    @"sub_type": @(1),
+                    @"title": [NSString stringWithFormat:@"%@\n%@", finalTitle, finalDesc]
+                };
+            } else if ([shell isEqualToString:kAHRShellLink]) {
+                // 4. 网页链接外壳 (Type 26, aweType 0)
+                model.messageType = 26;
+                contentDict = @{
+                    @"aweType": @(0),
+                    @"awe_type": @(0),
+                    @"cover_url": finalCover,
+                    @"desc": finalDesc,
+                    @"disable_forward": @(NO),
+                    @"ecom_share_track_params": @"",
+                    @"effect_id": @"ecommerce_gift_animate_01",
+                    @"hint": @"",
+                    @"im_extra": @{
+                        @"disable_recall": @(NO),
+                        @"forbid_group_chat": @(NO),
+                        @"forbid_multi_select": @(NO),
+                        @"share_source": @(0)
+                    },
+                    @"is_card": @(NO),
+                    @"link_url": finalLink,
+                    @"push_detail": finalTitle,
+                    @"title": finalTitle,
+                    @"ui_extra": @{
+                        @"bg_color_type": @(0)
+                    }
+                };
+            } else {
+                // 5. 多闪外壳 (默认, Type 26, aweType 2621, 100% 免拦截)
+                model.messageType = 26;
+                contentDict = @{
+                    @"activity_slogan": @"",
+                    @"aweType": @(2621),
+                    @"awe_type": @(2621),
+                    @"bg_url": @"",
+                    @"big_pic_url": @"",
+                    @"cover_url": finalCover,
+                    @"desc": finalDesc,
+                    @"disable_forward": @(NO),
+                    @"ecom_share_track_params": @"",
+                    @"effect_id": @"ecommerce_gift_animate_01",
+                    @"hint": @"",
+                    @"im_extra": @{
+                        @"disable_recall": @(NO),
+                        @"forbid_group_chat": @(NO),
+                        @"forbid_multi_select": @(NO),
+                        @"im_card_track_data_str": @"{\"card_source\":\"middle_driving_page\",\"is_maya_installed\":\"1\"}",
+                        @"share_source": @(0)
+                    },
+                    @"is_card": @(NO),
+                    @"link_url": AHRWrapAwemeWebViewURL(finalLink),
+                    @"link_url_v2": @"",
+                    @"link_url_v2_version": @"",
+                    @"micro_app_info": @{},
+                    @"msg_track": @"",
+                    @"push_detail": @"[消息卡片]",
+                    @"scene_type": @"",
+                    @"share_id": @"",
+                    @"small_icon_url": @"",
+                    @"title": finalTitle,
+                    @"ui_extra": @{
+                        @"bg_color_type": @(0)
+                    }
+                };
+            }
+
             model.messageContentDict = contentDict;
 
             id sender = nil;
@@ -335,7 +434,8 @@ void AHRSendCard(NSString *convId, NSDictionary *rule) {
                 sender = [[SenderCls alloc] init];
             }
 
-            NSLog(@"[CardAutoReply] 准备发送多闪免屏蔽卡片 conv=%@ type=26 content=%@", convId, model.messageContentDict);
+            NSLog(@"[CardAutoReply] 🚀 准备发送【%@】外壳卡片: conv=%@ type=%lld aweType=%@ title=%@",
+                  shell, convId, (long long)model.messageType, contentDict[@"aweType"], finalTitle);
             if ([sender respondsToSelector:@selector(asyncSendMessage:completion:)]) {
                 [sender asyncSendMessage:model completion:^(id result){
                     @try {

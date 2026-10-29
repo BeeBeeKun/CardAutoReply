@@ -14,6 +14,14 @@ static NSString * const kR_title   = @"title";
 static NSString * const kR_desc    = @"desc";
 static NSString * const kR_link    = @"link";
 static NSString * const kR_exact   = @"exact";   // 1=精准(整条消息等于关键词) 0=模糊(包含)
+static NSString * const kR_shell   = @"shell";   // 外壳样式: duoshan | link | qishui | doubao | toutiao
+
+// 外壳样式常量
+static NSString * const kAHRShellDuoshan = @"duoshan"; // 多闪 (免风控·推荐)
+static NSString * const kAHRShellLink    = @"link";    // 网页链接 (标准H5)
+static NSString * const kAHRShellQishui  = @"qishui";  // 汽水音乐
+static NSString * const kAHRShellDoubao  = @"doubao";  // 豆包
+static NSString * const kAHRShellToutiao = @"toutiao"; // 今日头条
 
 @interface AHRStore : NSObject
 + (BOOL)enabled;
@@ -25,6 +33,13 @@ static NSString * const kR_exact   = @"exact";   // 1=精准(整条消息等于�
 + (NSDictionary *)matchRuleForText:(NSString *)text;
 + (BOOL)canSendForConversation:(NSString *)convID;
 + (void)markSentForConversation:(NSString *)convID;
+@end
+
+@interface AHRChatImageItem : NSObject
+@property (nonatomic, copy) NSString *url;
+@property (nonatomic, copy) NSString *localPath;
+@property (nonatomic, assign) NSTimeInterval timestamp;
+@property (nonatomic, strong) UIImage *cachedImage;
 @end
 
 @interface AHRCardAutoReplyEditor : UITableViewController
@@ -41,6 +56,9 @@ void AHRSendCard(NSString *convId, NSDictionary *rule);
 // 获取/记录当前活跃的会话 ID
 NSString *AHRGetActiveConversationID(void);
 void AHRSetActiveConversationID(NSString *cid);
+
+// 从本地 SQLite 数据库扫描提取当前聊天的图片
+NSArray<AHRChatImageItem *> *AHRGetChatImages(NSString *targetCid);
 
 #ifdef __cplusplus
 }

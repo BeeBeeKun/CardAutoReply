@@ -157,13 +157,20 @@ static void AHRHandleSendCard(UIView *panelView) {
         NSDictionary *rule = rules[0];
         NSString *title = rule[kR_title];
         if (!title.length) title = @"默认卡片";
-        NSString *msg = [NSString stringWithFormat:@"确认向当前聊天发送卡片：\n【%@】？", title];
+        NSString *shell = rule[kR_shell] ?: kAHRShellDuoshan;
+        NSString *sName = @"多闪";
+        if ([shell isEqualToString:kAHRShellLink]) sName = @"网页链接";
+        else if ([shell isEqualToString:kAHRShellQishui]) sName = @"汽水音乐";
+        else if ([shell isEqualToString:kAHRShellDoubao]) sName = @"豆包";
+        else if ([shell isEqualToString:kAHRShellToutiao]) sName = @"今日头条";
+
+        NSString *msg = [NSString stringWithFormat:@"确认向当前聊天发送卡片：\n【%@】外壳: %@？", title, sName];
         UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"主动发送卡片"
             message:msg
             preferredStyle:UIAlertControllerStyleAlert];
         [alert addAction:[UIAlertAction actionWithTitle:@"确认发送" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
             AHRSendCard(convId, rule);
-            NSLog(@"[CardAutoReply] 用户主动发送单张卡片: conv=%@ title=%@", convId, title);
+            NSLog(@"[CardAutoReply] 用户主动发送单张卡片: conv=%@ shell=%@ title=%@", convId, sName, title);
         }]];
         [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
         [top presentViewController:alert animated:YES completion:nil];
@@ -180,9 +187,17 @@ static void AHRHandleSendCard(UIView *panelView) {
         if (!title.length) {
             title = [r[kR_keyword] length] ? [NSString stringWithFormat:@"关键词: %@", r[kR_keyword]] : [NSString stringWithFormat:@"卡片 %ld (默认)", (long)(i + 1)];
         }
-        [actionSheet addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        NSString *shell = r[kR_shell] ?: kAHRShellDuoshan;
+        NSString *sName = @"多闪";
+        if ([shell isEqualToString:kAHRShellLink]) sName = @"网页";
+        else if ([shell isEqualToString:kAHRShellQishui]) sName = @"汽水";
+        else if ([shell isEqualToString:kAHRShellDoubao]) sName = @"豆包";
+        else if ([shell isEqualToString:kAHRShellToutiao]) sName = @"头条";
+
+        NSString *btnTitle = [NSString stringWithFormat:@"[%@] %@", sName, title];
+        [actionSheet addAction:[UIAlertAction actionWithTitle:btnTitle style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
             AHRSendCard(convId, r);
-            NSLog(@"[CardAutoReply] 用户主动选择发送卡片[%ld]: conv=%@ title=%@", (long)i, convId, title);
+            NSLog(@"[CardAutoReply] 用户主动选择发送卡片[%ld]: conv=%@ shell=%@ title=%@", (long)i, convId, sName, title);
         }]];
     }
 
@@ -251,6 +266,8 @@ static void AHRHandleSendCard(UIView *panelView) {
                 __weak typeof(self) weakSelf = self;
                 mSend.didSelectedAction = ^{
                     NSLog(@"[CardAutoReply] 面板「发送卡片」被点击");
+                    NSString *cid = AHRFindConversationIdForView(weakSelf);
+                    if (cid.length) AHRSetActiveConversationID(cid);
                     AHRHandleSendCard(weakSelf);
                 };
                 [newArr insertObject:mSend atIndex:0];
@@ -282,8 +299,11 @@ static void AHRHandleSendCard(UIView *panelView) {
                 } @catch (__unused NSException *e) {}
                 if (icon) mSet.buttonImage = icon;
 
+                __weak typeof(self) weakSelf = self;
                 mSet.didSelectedAction = ^{
                     NSLog(@"[CardAutoReply] 面板「自动回复卡片」设置被点击");
+                    NSString *cid = AHRFindConversationIdForView(weakSelf);
+                    if (cid.length) AHRSetActiveConversationID(cid);
                     Class ed = objc_getClass("AHRCardAutoReplyEditor");
                     if ([ed respondsToSelector:@selector(present)]) {
                         ((void(*)(id, SEL))objc_msgSend)(ed, @selector(present));

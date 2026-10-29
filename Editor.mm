@@ -1,10 +1,11 @@
 // ============================================================================
 //  CardAutoReply 设置界面（AHRCardAutoReplyEditor） — iOS 26 液态玻璃风
-//  由聊天「+」面板里的入口项呼出（见 PanelIntegration.xm，走 +present）
+//  包含：卡片规则列表、卡片规则编辑器、卡片外壳样式选择、聊天图片提取选择器
 // ============================================================================
 
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
+#import <sqlite3.h>
 
 #import "CardAutoReply.h"
 
@@ -50,6 +51,323 @@ static UIImage *AHRSymbol(NSString *name, CGFloat size) {
     return img;
 }
 
+#pragma mark - 图片缓存与异步加载
+
+@implementation AHRChatImageItem
+@end
+
+static NSCache *AHRImageCache(void) {
+    static NSCache *cache = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        cache = [[NSCache alloc] init];
+        cache.countLimit = 120;
+    });
+    return cache;
+}
+
+static void AHRAsyncLoadImage(NSString *urlOrPath, void (^completion)(UIImage *img)) {
+    if (!urlOrPath.length) {
+        if (completion) completion(nil);
+        return;
+    }
+
+    UIImage *cached = [AHRImageCache() objectForKey:urlOrPath];
+    if (cached) {
+        if (completion) completion(cached);
+        return;
+    }
+
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        UIImage *img = nil;
+        if ([urlOrPath hasPrefix:@"/"] && [[NSFileManager defaultManager] fileExistsAtPath:urlOrPath]) {
+            img = [UIImage imageWithContentsOfFile:urlOrPath];
+        } else if ([urlOrPath hasPrefix:@"http://"] || [urlOrPath hasPrefix:@"https://"]) {
+            NSURL *u = [NSURL URLWithString:urlOrPath];
+            if (u) {
+                NSData *data = [NSData dataWithContentsOfURL:u];
+                if (data.length) img = [UIImage imageWithData:data];
+            }
+        }
+        if (img) [AHRImageCache() setObject:img forKey:urlOrPath];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (completion) completion(img);
+        });
+    });
+}
+
+#pragma mark - 本地数据库图片提取
+
+NSArray<AHRChatImageItem *> *AHRGetChatImages(NSString *targetCid) {
+    NSMutableArray<AHRChatImageItem *> *items = [NSMutableArray array];
+    NSMutableSet<NSString *> *seenUrls = [NSMutableSet set];
+
+    NSString *docDir = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
+    if (!docDir.length) return @[];
+
+    NSString *peerUid = @"";
+    if (targetCid.length) {
+        NSArray *parts = [targetCid componentsSeparatedByString:@":"];
+        if (parts.count >= 4) {
+            peerUid = parts[2];
+        } else if (parts.count >= 3) {
+            peerUid = parts[1];
+        }
+    }
+
+    NSFileManager *fm = [NSFileManager defaultManager];
+
+    // 1. 扫描 AWEIMRoot/attachment/*/attachment.db
+    NSString *attRoot = [docDir stringByAppendingPathComponent:@"AWEIMRoot/attachment"];
+    NSArray *attSubdirs = [fm contentsOfDirectoryAtPath:attRoot error:nil];
+    for (NSString *sub in attSubdirs) {
+        NSString *userDir = [attRoot stringByAppendingPathComponent:sub];
+        NSString *dbPath = [userDir stringByAppendingPathComponent:@"attachment.db"];
+        if (![fm fileExistsAtPath:dbPath]) continue;
+
+        sqlite3 *db = NULL;
+        if (sqlite3_open_v2(dbPath.UTF8String, &db, SQLITE_OPEN_READONLY, NULL) == SQLITE_OK) {
+            const char *sql = "SELECT file_path, remote_url, file_mod_time FROM IM_MESSAGE_ATTACHMENT "
+                              "WHERE (? = '' OR con_id = ? OR con_id LIKE ? OR (? != '' AND con_id LIKE ?)) "
+                              "ORDER BY file_mod_time DESC LIMIT 80";
+            sqlite3_stmt *stmt = NULL;
+            if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) == SQLITE_OK) {
+                NSString *likeCid = targetCid.length ? [NSString stringWithFormat:@"%%%@%%", targetCid] : @"";
+                NSString *likeUid = peerUid.length ? [NSString stringWithFormat:@"%%%@%%", peerUid] : @"";
+                sqlite3_bind_text(stmt, 1, targetCid ? targetCid.UTF8String : "", -1, SQLITE_TRANSIENT);
+                sqlite3_bind_text(stmt, 2, targetCid ? targetCid.UTF8String : "", -1, SQLITE_TRANSIENT);
+                sqlite3_bind_text(stmt, 3, likeCid.UTF8String, -1, SQLITE_TRANSIENT);
+                sqlite3_bind_text(stmt, 4, peerUid.UTF8String, -1, SQLITE_TRANSIENT);
+                sqlite3_bind_text(stmt, 5, likeUid.UTF8String, -1, SQLITE_TRANSIENT);
+
+                while (sqlite3_step(stmt) == SQLITE_ROW) {
+                    const char *fpathC = (const char *)sqlite3_column_text(stmt, 0);
+                    const char *rurlC  = (const char *)sqlite3_column_text(stmt, 1);
+                    double modTime     = sqlite3_column_double(stmt, 2);
+
+                    NSString *url = nil;
+                    if (rurlC) {
+                        NSString *rurlStr = [NSString stringWithUTF8String:rurlC];
+                        NSData *d = [rurlStr dataUsingEncoding:NSUTF8StringEncoding];
+                        if (d) {
+                            id obj = [NSJSONSerialization JSONObjectWithData:d options:0 error:nil];
+                            if ([obj isKindOfClass:[NSDictionary class]]) {
+                                NSArray *uList = obj[@"url_list"];
+                                if ([uList isKindOfClass:[NSArray class]] && uList.count > 0) {
+                                    url = uList.firstObject;
+                                }
+                            }
+                        }
+                    }
+
+                    if (url.length && ![seenUrls containsObject:url]) {
+                        [seenUrls addObject:url];
+                        AHRChatImageItem *item = [[AHRChatImageItem alloc] init];
+                        item.url = url;
+                        item.timestamp = modTime;
+                        if (fpathC) {
+                            NSString *relPath = [NSString stringWithUTF8String:fpathC];
+                            item.localPath = [userDir stringByAppendingPathComponent:relPath];
+                        }
+                        [items addObject:item];
+                    }
+                }
+                sqlite3_finalize(stmt);
+            }
+            sqlite3_close(db);
+        }
+    }
+
+    // 2. 扫描 TIMXSDKWorkplace/ChatFiles/*/message_*.sqlite
+    NSString *timRoot = [docDir stringByAppendingPathComponent:@"TIMXSDKWorkplace/ChatFiles"];
+    NSArray *timSubdirs = [fm contentsOfDirectoryAtPath:timRoot error:nil];
+    for (NSString *sub in timSubdirs) {
+        NSString *userDir = [timRoot stringByAppendingPathComponent:sub];
+        NSArray *files = [fm contentsOfDirectoryAtPath:userDir error:nil];
+        for (NSString *fn in files) {
+            if (![fn hasPrefix:@"message_"] || ![fn hasSuffix:@".sqlite"]) continue;
+            NSString *dbPath = [userDir stringByAppendingPathComponent:fn];
+
+            sqlite3 *db = NULL;
+            if (sqlite3_open_v2(dbPath.UTF8String, &db, SQLITE_OPEN_READONLY, NULL) == SQLITE_OK) {
+                const char *sql = "SELECT identifier, content, localCreatedAt FROM TIMMessageORM "
+                                  "WHERE type IN (2, 27) "
+                                  "AND (? = '' OR belongingConversationIdentifier = ? OR belongingConversationIdentifier LIKE ? OR (? != '' AND belongingConversationIdentifier LIKE ?)) "
+                                  "ORDER BY localCreatedAt DESC LIMIT 80";
+                sqlite3_stmt *stmt = NULL;
+                if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) == SQLITE_OK) {
+                    NSString *likeCid = targetCid.length ? [NSString stringWithFormat:@"%%%@%%", targetCid] : @"";
+                    NSString *likeUid = peerUid.length ? [NSString stringWithFormat:@"%%%@%%", peerUid] : @"";
+                    sqlite3_bind_text(stmt, 1, targetCid ? targetCid.UTF8String : "", -1, SQLITE_TRANSIENT);
+                    sqlite3_bind_text(stmt, 2, targetCid ? targetCid.UTF8String : "", -1, SQLITE_TRANSIENT);
+                    sqlite3_bind_text(stmt, 3, likeCid.UTF8String, -1, SQLITE_TRANSIENT);
+                    sqlite3_bind_text(stmt, 4, peerUid.UTF8String, -1, SQLITE_TRANSIENT);
+                    sqlite3_bind_text(stmt, 5, likeUid.UTF8String, -1, SQLITE_TRANSIENT);
+
+                    while (sqlite3_step(stmt) == SQLITE_ROW) {
+                        const char *contentC = (const char *)sqlite3_column_text(stmt, 1);
+                        double created       = sqlite3_column_double(stmt, 2);
+
+                        if (contentC) {
+                            NSString *contentStr = [NSString stringWithUTF8String:contentC];
+                            NSData *d = [contentStr dataUsingEncoding:NSUTF8StringEncoding];
+                            if (d) {
+                                id obj = [NSJSONSerialization JSONObjectWithData:d options:0 error:nil];
+                                if ([obj isKindOfClass:[NSDictionary class]]) {
+                                    NSDictionary *res = obj[@"resource_url"];
+                                    NSArray *uList = res[@"large_url_list"] ?: res[@"origin_url_list"] ?: res[@"medium_url_list"] ?: res[@"thumb_url_list"];
+                                    if ([uList isKindOfClass:[NSArray class]] && uList.count > 0) {
+                                        NSString *url = uList.firstObject;
+                                        if (url.length && ![seenUrls containsObject:url]) {
+                                            [seenUrls addObject:url];
+                                            AHRChatImageItem *item = [[AHRChatImageItem alloc] init];
+                                            item.url = url;
+                                            item.timestamp = created;
+                                            [items addObject:item];
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    sqlite3_finalize(stmt);
+                }
+                sqlite3_close(db);
+            }
+        }
+    }
+
+    // 若指定会话未匹配到任何图片，则自动回退获取全局最近图片
+    if (items.count == 0 && targetCid.length > 0) {
+        return AHRGetChatImages(@"");
+    }
+
+    [items sortUsingComparator:^NSComparisonResult(AHRChatImageItem *a, AHRChatImageItem *b) {
+        if (a.timestamp > b.timestamp) return NSOrderedAscending;
+        if (a.timestamp < b.timestamp) return NSOrderedDescending;
+        return NSOrderedSame;
+    }];
+
+    return items;
+}
+
+#pragma mark - 聊天图片选取弹窗
+
+@interface AHRChatImagePickerCell : UICollectionViewCell
+@property (nonatomic, strong) UIImageView *imageView;
+@property (nonatomic, strong) UIActivityIndicatorView *spinner;
+@end
+
+@implementation AHRChatImagePickerCell
+- (instancetype)initWithFrame:(CGRect)frame {
+    if (self = [super initWithFrame:frame]) {
+        AHRRoundContinuous(self.contentView, 14);
+        self.contentView.clipsToBounds = YES;
+        if (@available(iOS 13.0, *)) {
+            self.contentView.backgroundColor = [UIColor secondarySystemFillColor];
+        } else {
+            self.contentView.backgroundColor = [UIColor colorWithWhite:0.9 alpha:1.0];
+        }
+        self.imageView = [[UIImageView alloc] initWithFrame:self.contentView.bounds];
+        self.imageView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        self.imageView.contentMode = UIViewContentModeScaleAspectFill;
+        self.imageView.clipsToBounds = YES;
+        [self.contentView addSubview:self.imageView];
+
+        if (@available(iOS 13.0, *)) {
+            self.spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
+        } else {
+            self.spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleGray];
+        }
+        self.spinner.center = CGPointMake(frame.size.width / 2.0, frame.size.height / 2.0);
+        self.spinner.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin |
+                                        UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleBottomMargin;
+        self.spinner.hidesWhenStopped = YES;
+        [self.contentView addSubview:self.spinner];
+    }
+    return self;
+}
+@end
+
+@interface AHRChatImagePickerViewController : UIViewController <UICollectionViewDataSource, UICollectionViewDelegateFlowLayout>
+@property (nonatomic, copy) NSArray<AHRChatImageItem *> *items;
+@property (nonatomic, copy) void (^onSelect)(AHRChatImageItem *item);
+@property (nonatomic, strong) UICollectionView *collectionView;
+@end
+
+@implementation AHRChatImagePickerViewController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = [NSString stringWithFormat:@"选择聊天图片 (%lu张)", (unsigned long)self.items.count];
+    if (@available(iOS 13.0, *)) {
+        self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
+    } else {
+        self.view.backgroundColor = [UIColor whiteColor];
+    }
+
+    self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"取消"
+        style:UIBarButtonItemStylePlain target:self action:@selector(cancel)];
+    self.navigationItem.leftBarButtonItem.tintColor = AHRAccent();
+
+    UICollectionViewFlowLayout *layout = [[UICollectionViewFlowLayout alloc] init];
+    layout.minimumInteritemSpacing = 10;
+    layout.minimumLineSpacing = 10;
+    layout.sectionInset = UIEdgeInsetsMake(14, 14, 14, 14);
+
+    self.collectionView = [[UICollectionView alloc] initWithFrame:self.view.bounds collectionViewLayout:layout];
+    self.collectionView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    self.collectionView.backgroundColor = [UIColor clearColor];
+    self.collectionView.dataSource = self;
+    self.collectionView.delegate = self;
+    self.collectionView.alwaysBounceVertical = YES;
+    [self.collectionView registerClass:[AHRChatImagePickerCell class] forCellWithReuseIdentifier:@"ImageCell"];
+    [self.view addSubview:self.collectionView];
+}
+
+- (void)cancel {
+    [self dismissViewControllerAnimated:YES completion:nil];
+}
+
+- (NSInteger)collectionView:(UICollectionView *)cv numberOfItemsInSection:(NSInteger)section {
+    return self.items.count;
+}
+
+- (CGSize)collectionView:(UICollectionView *)cv layout:(UICollectionViewLayout *)l sizeForItemAtIndexPath:(NSIndexPath *)ip {
+    CGFloat totalW = self.view.bounds.size.width;
+    CGFloat pad = 14 * 2 + 10 * 2;
+    CGFloat itemW = floor((totalW - pad) / 3.0);
+    return CGSizeMake(itemW, itemW);
+}
+
+- (UICollectionViewCell *)collectionView:(UICollectionView *)cv cellForItemAtIndexPath:(NSIndexPath *)ip {
+    AHRChatImagePickerCell *cell = [cv dequeueReusableCellWithReuseIdentifier:@"ImageCell" forIndexPath:ip];
+    AHRChatImageItem *item = self.items[ip.item];
+    cell.imageView.image = nil;
+    [cell.spinner startAnimating];
+
+    NSString *loadKey = item.localPath.length ? item.localPath : item.url;
+    AHRAsyncLoadImage(loadKey, ^(UIImage *img) {
+        [cell.spinner stopAnimating];
+        if (img) {
+            cell.imageView.image = img;
+            item.cachedImage = img;
+        }
+    });
+    return cell;
+}
+
+- (void)collectionView:(UICollectionView *)cv didSelectItemAtIndexPath:(NSIndexPath *)ip {
+    [cv deselectItemAtIndexPath:ip animated:YES];
+    AHRChatImageItem *item = self.items[ip.item];
+    if (self.onSelect) {
+        self.onSelect(item);
+    }
+    [self dismissViewControllerAnimated:YES completion:nil];
+}
+
+@end
+
 #pragma mark - 单条卡片规则编辑页（带实时预览）
 
 @interface AHRRuleEditViewController : UIViewController <UITextFieldDelegate>
@@ -60,6 +378,8 @@ static UIImage *AHRSymbol(NSString *name, CGFloat size) {
 @property (nonatomic, strong) UILabel *pvTitle, *pvDesc, *pvHost;
 @property (nonatomic, strong) UIImageView *pvCover;
 @property (nonatomic, strong) UISegmentedControl *matchSeg;
+@property (nonatomic, copy)   NSString *currentShell;
+@property (nonatomic, strong) UIButton *shellBtn;
 @property (nonatomic, strong) UIScrollView *scroll;
 @property (nonatomic, weak)   UITextField *activeField;
 @end
@@ -70,6 +390,7 @@ static UIImage *AHRSymbol(NSString *name, CGFloat size) {
     [super viewDidLoad];
     self.title = @"编辑卡片";
     self.fields = [NSMutableDictionary dictionary];
+    self.currentShell = self.rule[kR_shell] ?: kAHRShellDuoshan;
     if (@available(iOS 13.0, *)) self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
     else self.view.backgroundColor = [UIColor whiteColor];
 
@@ -113,12 +434,18 @@ static UIImage *AHRSymbol(NSString *name, CGFloat size) {
 
     [stack addArrangedSubview:[self buildPreviewCard]];
 
-    // 字段
+    // 外壳样式选择
+    [stack addArrangedSubview:[self buildShellRow]];
+
+    // 字段配置
     [stack addArrangedSubview:[self fieldRowKey:kR_keyword icon:@"number" title:@"关键词" placeholder:@"多个词用，、,分隔｜留空=默认兜底" keyboard:UIKeyboardTypeDefault]];
     [stack addArrangedSubview:[self matchModeRow]];
     [stack addArrangedSubview:[self fieldRowKey:kR_title   icon:@"textformat" title:@"标题" placeholder:@"留空默认: 点击领取资料" keyboard:UIKeyboardTypeDefault]];
     [stack addArrangedSubview:[self fieldRowKey:kR_desc    icon:@"text.alignleft" title:@"描述" placeholder:@"留空默认: 已认证" keyboard:UIKeyboardTypeDefault]];
-    [stack addArrangedSubview:[self fieldRowKey:kR_cover   icon:@"photo" title:@"封面 URL" placeholder:@"留空使用官方CDN高权重图片" keyboard:UIKeyboardTypeURL]];
+    
+    // 封面图（支持从当前聊天直接点选图片）
+    [stack addArrangedSubview:[self buildCoverRow]];
+
     [stack addArrangedSubview:[self fieldRowKey:kR_link    icon:@"link" title:@"跳转链接" placeholder:@"微信获客助手/外链/aweme:// (自动转免风险内嵌)" keyboard:UIKeyboardTypeURL]];
 
     UIButton *testBtn = [UIButton buttonWithType:UIButtonTypeSystem];
@@ -140,12 +467,10 @@ static UIImage *AHRSymbol(NSString *name, CGFloat size) {
 }
 
 - (UIView *)buildPreviewCard {
-    // 外层玻璃卡
     UIVisualEffectView *glass = AHRGlassView();
     glass.translatesAutoresizingMaskIntoConstraints = NO;
-    [glass.heightAnchor constraintEqualToConstant:96].active = YES;
+    [glass.heightAnchor constraintEqualToConstant:100].active = YES;
 
-    // 渐变描边感：底色叠一层
     UIView *content = glass.contentView;
 
     self.pvCover = [[UIImageView alloc] init];
@@ -183,13 +508,199 @@ static UIImage *AHRSymbol(NSString *name, CGFloat size) {
     [NSLayoutConstraint activateConstraints:@[
         [self.pvCover.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:14],
         [self.pvCover.centerYAnchor constraintEqualToAnchor:content.centerYAnchor],
-        [self.pvCover.widthAnchor constraintEqualToConstant:64],
-        [self.pvCover.heightAnchor constraintEqualToConstant:64],
+        [self.pvCover.widthAnchor constraintEqualToConstant:66],
+        [self.pvCover.heightAnchor constraintEqualToConstant:66],
         [texts.leadingAnchor constraintEqualToAnchor:self.pvCover.trailingAnchor constant:14],
         [texts.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-14],
         [texts.centerYAnchor constraintEqualToAnchor:content.centerYAnchor],
     ]];
     return glass;
+}
+
+- (UIView *)buildShellRow {
+    UIView *card = [[UIView alloc] init];
+    if (@available(iOS 13.0, *)) card.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
+    else card.backgroundColor = [UIColor whiteColor];
+    AHRRoundContinuous(card, 16);
+    card.translatesAutoresizingMaskIntoConstraints = NO;
+
+    UIImageView *iconV = [[UIImageView alloc] initWithImage:AHRSymbol(@"square.stack.3d.up.fill", 15)];
+    iconV.translatesAutoresizingMaskIntoConstraints = NO;
+    iconV.tintColor = AHRAccent();
+
+    UILabel *lab = [[UILabel alloc] init];
+    lab.text = @"外壳样式";
+    lab.font = [UIFont systemFontOfSize:15 weight:UIFontWeightMedium];
+    lab.textColor = [UIColor labelColor];
+    lab.translatesAutoresizingMaskIntoConstraints = NO;
+
+    self.shellBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.shellBtn.translatesAutoresizingMaskIntoConstraints = NO;
+    [self updateShellButtonTitle];
+    self.shellBtn.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
+    [self.shellBtn setTitleColor:AHRAccent() forState:UIControlStateNormal];
+    self.shellBtn.contentHorizontalAlignment = UIControlContentHorizontalAlignmentRight;
+    [self.shellBtn addTarget:self action:@selector(selectShellTapped) forControlEvents:UIControlEventTouchUpInside];
+
+    [card addSubview:iconV];
+    [card addSubview:lab];
+    [card addSubview:self.shellBtn];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [card.heightAnchor constraintEqualToConstant:58],
+        [iconV.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16],
+        [iconV.centerYAnchor constraintEqualToAnchor:card.centerYAnchor],
+        [iconV.widthAnchor constraintEqualToConstant:22],
+        [iconV.heightAnchor constraintEqualToConstant:22],
+        [lab.leadingAnchor constraintEqualToAnchor:iconV.trailingAnchor constant:12],
+        [lab.centerYAnchor constraintEqualToAnchor:card.centerYAnchor],
+        [self.shellBtn.leadingAnchor constraintGreaterThanOrEqualToAnchor:lab.trailingAnchor constant:10],
+        [self.shellBtn.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16],
+        [self.shellBtn.centerYAnchor constraintEqualToAnchor:card.centerYAnchor],
+    ]];
+    return card;
+}
+
+- (void)updateShellButtonTitle {
+    NSString *name = @"多闪 (推荐·免风控) ▾";
+    if ([self.currentShell isEqualToString:kAHRShellLink]) name = @"网页链接 (标准H5) ▾";
+    else if ([self.currentShell isEqualToString:kAHRShellQishui]) name = @"汽水音乐 ▾";
+    else if ([self.currentShell isEqualToString:kAHRShellDoubao]) name = @"豆包 ▾";
+    else if ([self.currentShell isEqualToString:kAHRShellToutiao]) name = @"今日头条 ▾";
+    [self.shellBtn setTitle:name forState:UIControlStateNormal];
+}
+
+- (void)selectShellTapped {
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"选择卡片外壳样式"
+        message:@"不同外壳展示不同的软件标识与免拦截通道"
+        preferredStyle:UIAlertControllerStyleActionSheet];
+
+    NSArray *options = @[
+        @{ @"id": kAHRShellDuoshan, @"name": @"多闪 (免风控·最稳推荐)" },
+        @{ @"id": kAHRShellLink,    @"name": @"网页链接 (标准H5)" },
+        @{ @"id": kAHRShellQishui,  @"name": @"汽水音乐 (音乐外壳)" },
+        @{ @"id": kAHRShellDoubao,  @"name": @"豆包 (AI助手外壳)" },
+        @{ @"id": kAHRShellToutiao, @"name": @"今日头条 (新闻资讯外壳)" },
+    ];
+
+    for (NSDictionary *opt in options) {
+        NSString *optId = opt[@"id"];
+        NSString *title = opt[@"name"];
+        if ([optId isEqualToString:self.currentShell]) {
+            title = [@"✓ " stringByAppendingString:title];
+        }
+        [sheet addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+            self.currentShell = optId;
+            self.rule[kR_shell] = optId;
+            [self updateShellButtonTitle];
+            [self refreshPreview];
+        }]];
+    }
+
+    [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    if (sheet.popoverPresentationController) {
+        sheet.popoverPresentationController.sourceView = self.shellBtn;
+        sheet.popoverPresentationController.sourceRect = self.shellBtn.bounds;
+    }
+    [self presentViewController:sheet animated:YES completion:nil];
+}
+
+- (UIView *)buildCoverRow {
+    UIView *card = [[UIView alloc] init];
+    if (@available(iOS 13.0, *)) card.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
+    else card.backgroundColor = [UIColor whiteColor];
+    AHRRoundContinuous(card, 16);
+    card.translatesAutoresizingMaskIntoConstraints = NO;
+
+    UIImageView *iconV = [[UIImageView alloc] initWithImage:AHRSymbol(@"photo", 15)];
+    iconV.translatesAutoresizingMaskIntoConstraints = NO;
+    iconV.tintColor = AHRAccent();
+
+    UILabel *lab = [[UILabel alloc] init];
+    lab.text = @"封面图片";
+    lab.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
+    lab.textColor = [UIColor secondaryLabelColor];
+    lab.translatesAutoresizingMaskIntoConstraints = NO;
+
+    UIButton *pickBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    [pickBtn setTitle:@"📷 从当前聊天选取" forState:UIControlStateNormal];
+    [pickBtn setTitleColor:AHRAccent() forState:UIControlStateNormal];
+    pickBtn.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+    pickBtn.translatesAutoresizingMaskIntoConstraints = NO;
+    [pickBtn addTarget:self action:@selector(openImagePicker) forControlEvents:UIControlEventTouchUpInside];
+
+    UIView *headerLine = [[UIView alloc] init];
+    headerLine.translatesAutoresizingMaskIntoConstraints = NO;
+    [headerLine addSubview:lab];
+    [headerLine addSubview:pickBtn];
+    [NSLayoutConstraint activateConstraints:@[
+        [lab.leadingAnchor constraintEqualToAnchor:headerLine.leadingAnchor],
+        [lab.centerYAnchor constraintEqualToAnchor:headerLine.centerYAnchor],
+        [pickBtn.trailingAnchor constraintEqualToAnchor:headerLine.trailingAnchor],
+        [pickBtn.centerYAnchor constraintEqualToAnchor:headerLine.centerYAnchor],
+        [headerLine.heightAnchor constraintEqualToConstant:24],
+    ]];
+
+    UITextField *tf = [[UITextField alloc] init];
+    tf.placeholder = @"留空使用默认图片，或点击右上角选取聊天图片";
+    tf.text = self.rule[kR_cover] ?: @"";
+    tf.font = [UIFont systemFontOfSize:15];
+    tf.textColor = [UIColor labelColor];
+    tf.keyboardType = UIKeyboardTypeURL;
+    tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    tf.autocorrectionType = UITextAutocorrectionTypeNo;
+    tf.clearButtonMode = UITextFieldViewModeWhileEditing;
+    tf.delegate = self;
+    tf.translatesAutoresizingMaskIntoConstraints = NO;
+    [tf addTarget:self action:@selector(fieldChanged:) forControlEvents:UIControlEventEditingChanged];
+    self.fields[kR_cover] = tf;
+
+    UIStackView *right = [[UIStackView alloc] initWithArrangedSubviews:@[headerLine, tf]];
+    right.axis = UILayoutConstraintAxisVertical;
+    right.spacing = 3;
+    right.translatesAutoresizingMaskIntoConstraints = NO;
+
+    [card addSubview:iconV];
+    [card addSubview:right];
+    [NSLayoutConstraint activateConstraints:@[
+        [card.heightAnchor constraintGreaterThanOrEqualToConstant:68],
+        [iconV.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16],
+        [iconV.centerYAnchor constraintEqualToAnchor:card.centerYAnchor],
+        [iconV.widthAnchor constraintEqualToConstant:22],
+        [iconV.heightAnchor constraintEqualToConstant:22],
+        [right.leadingAnchor constraintEqualToAnchor:iconV.trailingAnchor constant:12],
+        [right.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-14],
+        [right.topAnchor constraintEqualToAnchor:card.topAnchor constant:10],
+        [right.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-10],
+    ]];
+    return card;
+}
+
+- (void)openImagePicker {
+    NSString *cid = AHRGetActiveConversationID();
+    NSArray<AHRChatImageItem *> *images = AHRGetChatImages(cid);
+    if (images.count == 0) {
+        UIAlertController *a = [UIAlertController alertControllerWithTitle:@"未找到聊天图片"
+            message:@"未在当前私信聊天中检测到已发送或接收的图片。\n\n提示：您可以在聊天中先发送一张图片作为素材，然后再次点击此按钮即可直接选取！"
+            preferredStyle:UIAlertControllerStyleAlert];
+        [a addAction:[UIAlertAction actionWithTitle:@"知道了" style:UIAlertActionStyleDefault handler:nil]];
+        [self presentViewController:a animated:YES completion:nil];
+        return;
+    }
+
+    AHRChatImagePickerViewController *picker = [[AHRChatImagePickerViewController alloc] init];
+    picker.items = images;
+    __weak typeof(self) ws = self;
+    picker.onSelect = ^(AHRChatImageItem *item) {
+        ws.fields[kR_cover].text = item.url;
+        if (item.cachedImage) {
+            ws.pvCover.image = item.cachedImage;
+        }
+        [ws refreshPreview];
+    };
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:picker];
+    nav.modalPresentationStyle = UIModalPresentationPageSheet;
+    [self presentViewController:nav animated:YES completion:nil];
 }
 
 // 单个输入行：图标 + 标题 + 输入框，整体一张圆角玻璃
@@ -301,14 +812,32 @@ static UIImage *AHRSymbol(NSString *name, CGFloat size) {
     NSString *t = self.fields[kR_title].text;
     NSString *d = self.fields[kR_desc].text;
     NSString *l = self.fields[kR_link].text;
+    NSString *c = self.fields[kR_cover].text;
     self.pvTitle.text = t.length ? t : @"卡片标题";
     self.pvDesc.text  = d.length ? d : @"卡片描述会显示在这里";
-    self.pvHost.text  = [@"🔗 " stringByAppendingString:[self hostFromURL:l]];
+
+    NSString *sName = @"多闪";
+    if ([self.currentShell isEqualToString:kAHRShellLink]) sName = @"网页链接";
+    else if ([self.currentShell isEqualToString:kAHRShellQishui]) sName = @"汽水音乐";
+    else if ([self.currentShell isEqualToString:kAHRShellDoubao]) sName = @"豆包";
+    else if ([self.currentShell isEqualToString:kAHRShellToutiao]) sName = @"今日头条";
+
+    self.pvHost.text  = [NSString stringWithFormat:@"🏷️ 外壳: %@ ｜ 🔗 %@", sName, [self hostFromURL:l]];
+
+    if (c.length) {
+        __weak typeof(self) ws = self;
+        AHRAsyncLoadImage(c, ^(UIImage *img) {
+            if (img) ws.pvCover.image = img;
+        });
+    } else {
+        self.pvCover.image = AHRSymbol(@"photo", 22);
+    }
 }
 
 - (void)save {
     for (NSString *k in self.fields) self.rule[k] = self.fields[k].text ?: @"";
     self.rule[kR_exact] = @(self.matchSeg.selectedSegmentIndex == 1);
+    self.rule[kR_shell] = self.currentShell ?: kAHRShellDuoshan;
     if (self.onSave) self.onSave(self.rule);
     [self.navigationController popViewControllerAnimated:YES];
 }
@@ -330,6 +859,7 @@ static UIImage *AHRSymbol(NSString *name, CGFloat size) {
     for (NSString *k in self.fields) {
         self.rule[k] = self.fields[k].text ?: @"";
     }
+    self.rule[kR_shell] = self.currentShell ?: kAHRShellDuoshan;
     AHRSendCard(cid, self.rule);
     UIAlertController *a = [UIAlertController alertControllerWithTitle:@"已调用发送"
         message:[NSString stringWithFormat:@"已向会话 %@ 尝试发送该卡片！请返回聊天查看。", cid] preferredStyle:UIAlertControllerStyleAlert];
@@ -363,21 +893,26 @@ static UIImage *AHRSymbol(NSString *name, CGFloat size) {
 }
 
 - (void)kbWillHide:(NSNotification *)n {
-    UIEdgeInsets ins = self.scroll.contentInset; ins.bottom = 0; self.scroll.contentInset = ins;
-    UIEdgeInsets si = self.scroll.verticalScrollIndicatorInsets; si.bottom = 0;
+    UIEdgeInsets ins = self.scroll.contentInset;
+    ins.bottom = 0;
+    self.scroll.contentInset = ins;
+    UIEdgeInsets si = self.scroll.verticalScrollIndicatorInsets;
+    si.bottom = 0;
     self.scroll.verticalScrollIndicatorInsets = si;
 }
 
 - (void)scrollActiveFieldVisible {
-    if (!self.activeField || !self.activeField.window) return;
-    // 用输入框所在的整张卡片，留出余量
-    UIView *card = self.activeField.superview ?: self.activeField;
-    while (card.superview && card.superview != self.scroll) card = card.superview;
-    CGRect r = [card convertRect:card.bounds toView:self.scroll];
-    [self.scroll scrollRectToVisible:CGRectInset(r, 0, -16) animated:YES];
+    if (!self.activeField) return;
+    UIView *card = self.activeField.superview.superview;
+    if (!card) card = self.activeField;
+    CGRect r = [self.scroll convertRect:card.bounds fromView:card];
+    r = CGRectInset(r, 0, -16);
+    [self.scroll scrollRectToVisible:r animated:YES];
 }
 
-- (void)dealloc { [[NSNotificationCenter defaultCenter] removeObserver:self]; }
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+}
 
 @end
 
@@ -440,7 +975,6 @@ static UIViewController *AHRTopVC(void);
     [header addSubview:glass];
     UIView *cv = glass.contentView;
 
-    // 渐变图标徽章（固定 60x60，渐变用固定 bounds）
     UIView *badge = [[UIView alloc] init];
     badge.translatesAutoresizingMaskIntoConstraints = NO;
     AHRRoundContinuous(badge, 18);
@@ -463,7 +997,7 @@ static UIViewController *AHRTopVC(void);
     t.translatesAutoresizingMaskIntoConstraints = NO;
 
     UILabel *s = [[UILabel alloc] init];
-    s.text = @"关键词可填多个（，、, 分隔），命中任一即回；未命中发默认卡片；每会话按冷却限频。";
+    s.text = @"关键词可填多个（，、, 分隔），命中任一即回；未命中发默认卡片；支持选择多闪/汽水/豆包等多种外壳。";
     s.font = [UIFont systemFontOfSize:12.5];
     s.textColor = [UIColor secondaryLabelColor];
     s.numberOfLines = 0;
@@ -478,17 +1012,15 @@ static UIViewController *AHRTopVC(void);
 
     [NSLayoutConstraint activateConstraints:@[
         [glass.topAnchor constraintEqualToAnchor:header.topAnchor constant:8],
-        [glass.leadingAnchor constraintEqualToAnchor:header.leadingAnchor constant:18],
-        [glass.trailingAnchor constraintEqualToAnchor:header.trailingAnchor constant:-18],
-        [glass.bottomAnchor constraintEqualToAnchor:header.bottomAnchor constant:-14],
-
+        [glass.leadingAnchor constraintEqualToAnchor:header.leadingAnchor constant:16],
+        [glass.trailingAnchor constraintEqualToAnchor:header.trailingAnchor constant:-16],
+        [glass.bottomAnchor constraintEqualToAnchor:header.bottomAnchor constant:-8],
         [badge.leadingAnchor constraintEqualToAnchor:cv.leadingAnchor constant:16],
         [badge.centerYAnchor constraintEqualToAnchor:cv.centerYAnchor],
         [badge.widthAnchor constraintEqualToConstant:60],
         [badge.heightAnchor constraintEqualToConstant:60],
         [bi.centerXAnchor constraintEqualToAnchor:badge.centerXAnchor],
         [bi.centerYAnchor constraintEqualToAnchor:badge.centerYAnchor],
-
         [texts.leadingAnchor constraintEqualToAnchor:badge.trailingAnchor constant:14],
         [texts.trailingAnchor constraintEqualToAnchor:cv.trailingAnchor constant:-16],
         [texts.centerYAnchor constraintEqualToAnchor:cv.centerYAnchor],
@@ -498,11 +1030,12 @@ static UIViewController *AHRTopVC(void);
 }
 
 - (void)dismissSelf { [self dismissViewControllerAnimated:YES completion:nil]; }
+
 - (void)persist { [AHRStore saveRules:self.rules]; }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)t { return 2; }
 - (NSInteger)tableView:(UITableView *)t numberOfRowsInSection:(NSInteger)s {
-    return s == 0 ? 2 : self.rules.count + 1;   // 规则区末尾加「添加规则」
+    return s == 0 ? 2 : self.rules.count + 1;
 }
 - (NSString *)tableView:(UITableView *)t titleForHeaderInSection:(NSInteger)s {
     return s == 0 ? @"总开关" : @"卡片规则";
@@ -536,7 +1069,6 @@ static UIViewController *AHRTopVC(void);
         return c;
     }
 
-    // 添加规则行
     if (ip.row == (NSInteger)self.rules.count) {
         UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
         c.imageView.image = AHRSymbol(@"plus.circle.fill", 22);
@@ -554,8 +1086,16 @@ static UIViewController *AHRTopVC(void);
     c.imageView.tintColor = isDefault ? [UIColor systemOrangeColor] : AHRAccent();
     c.textLabel.text = isDefault ? @"默认卡片" : r[kR_keyword];
     c.textLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
+
+    NSString *shell = r[kR_shell] ?: kAHRShellDuoshan;
+    NSString *sName = @"多闪";
+    if ([shell isEqualToString:kAHRShellLink]) sName = @"网页";
+    else if ([shell isEqualToString:kAHRShellQishui]) sName = @"汽水";
+    else if ([shell isEqualToString:kAHRShellDoubao]) sName = @"豆包";
+    else if ([shell isEqualToString:kAHRShellToutiao]) sName = @"头条";
+
     NSString *title = [r[kR_title] length] ? r[kR_title] : @"（未设标题）";
-    c.detailTextLabel.text = title;
+    c.detailTextLabel.text = [NSString stringWithFormat:@"[%@] %@", sName, title];
     c.detailTextLabel.textColor = [UIColor secondaryLabelColor];
     c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
     return c;
@@ -603,7 +1143,7 @@ static UIViewController *AHRTopVC(void);
 }
 
 - (void)addRule {
-    NSMutableDictionary *r = [@{ kR_keyword:@"", kR_cover:@"", kR_title:@"", kR_desc:@"", kR_link:@"" } mutableCopy];
+    NSMutableDictionary *r = [@{ kR_keyword:@"", kR_cover:@"", kR_title:@"", kR_desc:@"", kR_link:@"", kR_shell:kAHRShellDuoshan } mutableCopy];
     __weak typeof(self) ws = self;
     AHRRuleEditViewController *vc = [AHRRuleEditViewController new];
     vc.rule = r;
