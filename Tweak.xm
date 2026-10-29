@@ -152,7 +152,6 @@ void AHRSetActiveConversationID(NSString *cid) {
 
 static long long AHRCurrentUID(id notifier) {
     static long long cached = 0;
-    static BOOL tried = NO;
     if (cached != 0) return cached;
     @try {
         id r = nil;
@@ -178,7 +177,6 @@ static long long AHRCurrentUID(id notifier) {
             }
         }
     } @catch (__unused NSException *e) {}
-    tried = YES;
     return cached;
 }
 
