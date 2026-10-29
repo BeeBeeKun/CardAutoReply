@@ -6,23 +6,22 @@ on:
 
 jobs:
   build:
-    runs-on: macos-13
+    runs-on: ubuntu-22.04
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
 
-      - name: Setup Theos & SDKs
+      - name: Install Theos & Toolchain on Linux
         run: |
-          git clone --recursive https://github.com/theos/theos.git ~/theos
+          bash -c "$(curl -fsSL https://raw.githubusercontent.com/theos/theos/master/bin/install-theos)"
           rm -rf ~/theos/sdks
           git clone --depth=1 https://github.com/theos/sdks.git ~/theos/sdks
 
       - name: Build Rootless Package
         run: |
           export THEOS=~/theos
-          export THEOS_PACKAGE_SCHEME=rootless
-          export DEVELOPER_DIR=/Library/Developer/CommandLineTools
-          make package FINALPACKAGE=1
+          export PATH="$THEOS/bin:$PATH"
+          make package THEOS_PACKAGE_SCHEME=rootless FINALPACKAGE=1
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
