@@ -509,6 +509,105 @@ static NSString * const kAHRDefaultMiniAppCover  = @"https://p26-app-share-sign.
 static NSString * const kAHRDefaultMiniAppLynx   = @"aweme://lynxview/?ab_params=im_card_collection&bundle=message_card_wechat_applet/template.js&channel=im_commerce_card_normal_v2&dynamic=1&surl=https%3A%2F%2Flf-dy-sourcecdn-tos.bytegecko.com%2Fobj%2Fbyte-gurd-source%2Ffe%2Fdouyin%2Fim%2Fim_commerce_card_normal_v2%2Fmessage_card_wechat_applet%2Ftemplate.js";
 static NSString * const kAHRDefaultMiniAppIdSign = @"{\"id\":\"client_im_share_microapp_\",\"sign\":\"df3e9043a1d1a5cee818f065c35616102e96a70ba5c559ee0c0e8b485864e132\"}";
 
+static BOOL AHRIsByteDanceCDNURL(NSString *urlStr) {
+    if (urlStr.length == 0) return NO;
+    NSString *host = [[NSURL URLWithString:urlStr].host lowercaseString];
+    if (host.length == 0) return NO;
+    NSArray<NSString *> *trusted = @[@"byteimg.com", @"bytemaimg.com", @"douyinpic.com", @"toutiaoimg.com", @"snssdk.com"];
+    for (NSString *suffix in trusted) {
+        if ([host isEqualToString:suffix] || [host hasSuffix:[@"." stringByAppendingString:suffix]]) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+static UIImage *AHRResizeCoverIfNeeded(UIImage *image) {
+    if (!image) return nil;
+    CGSize sz = image.size;
+    CGFloat maxDim = MAX(sz.width, sz.height);
+    if (maxDim <= 1200.0 && image.scale <= 1.5) return image;
+    CGFloat scale = maxDim > 1200.0 ? (1200.0 / maxDim) : 1.0;
+    CGSize target = CGSizeMake(round(sz.width * scale), round(sz.height * scale));
+    UIGraphicsBeginImageContextWithOptions(target, YES, 1.0);
+    [image drawInRect:CGRectMake(0, 0, target.width, target.height)];
+    UIImage *outImg = UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+    return outImg ?: image;
+}
+
+static id AHRCreateBDPShareTask(NSString *appId, NSString *encodedQuery, NSString *title, NSString *imageUrl) {
+    Class PMCls   = objc_getClass("BDPSharePrepareModel");
+    Class UIDCls  = objc_getClass("BDPUniqueID");
+    Class MgrCls  = objc_getClass("BDPShareBusinessManager");
+    Class TaskCls = objc_getClass("BDPShareTask");
+    if (!PMCls || !UIDCls || !TaskCls) return nil;
+
+    NSString *finalAppId = appId.length ? appId : kAHRDefaultMiniAppID;
+    id mgr = (MgrCls && [MgrCls respondsToSelector:@selector(sharedManager)])
+        ? ((id(*)(id, SEL))objc_msgSend)(MgrCls, @selector(sharedManager)) : nil;
+    NSString *did = @"";
+    if (mgr && [mgr respondsToSelector:@selector(deviceIDWithAppID:)]) {
+        did = ((id(*)(id, SEL, id))objc_msgSend)(mgr, @selector(deviceIDWithAppID:), finalAppId) ?: @"";
+    }
+    id hidObj = (mgr && [mgr respondsToSelector:@selector(hostID)]) ? [mgr valueForKey:@"hostID"] : @"1128";
+    NSString *hidStr = [hidObj description] ?: @"1128";
+
+    id pm = [[PMCls alloc] init];
+    [pm setValue:@"friend_list" forKey:@"channel"];
+    [pm setValue:@"friend_list" forKey:@"shareChannel"];
+    [pm setValue:@"quick_share" forKey:@"from"];
+    [pm setValue:@"cp" forKey:@"functionFrom"];
+    [pm setValue:@(1) forKey:@"imMsgType"];
+    [pm setValue:(encodedQuery ?: @"") forKey:@"query"];
+    [pm setValue:(title ?: kAHRDefaultMiniAppTitle) forKey:@"title"];
+    [pm setValue:(title ?: kAHRDefaultMiniAppTitle) forKey:@"desc"];
+    [pm setValue:(imageUrl ?: @"") forKey:@"imageUrl"];
+    [pm setValue:@"{\"bdp_is_micro_app\":1,\"bdp_share_to_story_type\":2}" forKey:@"extra"];
+
+    id uid = ((id(*)(id, SEL, id, id))objc_msgSend)([UIDCls alloc], @selector(initWithAppID:versionType:), finalAppId, @"current");
+    return ((id(*)(id, SEL, id, id, id, id))objc_msgSend)(
+        [TaskCls alloc], @selector(initWithPrepareModel:uniqueID:deviceID:hostID:), pm, uid, did, hidStr);
+}
+
+void AHRUploadMiniAppCoverImage(UIImage *image, NSString *appId, void (^completion)(NSString *url, NSError *error)) {
+    if (!image) {
+        if (completion) {
+            NSError *e = [NSError errorWithDomain:@"AHRUpload" code:-1 userInfo:@{NSLocalizedDescriptionKey: @"图片为空"}];
+            dispatch_async(dispatch_get_main_queue(), ^{ completion(nil, e); });
+        }
+        return;
+    }
+
+    UIImage *normalized = AHRResizeCoverIfNeeded(image);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @try {
+            __block id heldTask = AHRCreateBDPShareTask(appId, @"", kAHRDefaultMiniAppTitle, @"");
+            if (!heldTask || ![heldTask respondsToSelector:@selector(uploadScreenShot:completion:)]) {
+                heldTask = nil;
+                NSError *e = [NSError errorWithDomain:@"AHRUpload" code:-2 userInfo:@{NSLocalizedDescriptionKey: @"当前抖音版本缺少 BDPShareTask uploadScreenShot:completion: 接口"}];
+                if (completion) completion(nil, e);
+                return;
+            }
+            void (^cb)(NSString *, NSError *) = ^(NSString *url, NSError *err) {
+                heldTask = nil;
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    if ([url isKindOfClass:[NSString class]] && url.length > 0 && !err) {
+                        if (completion) completion(url, nil);
+                    } else {
+                        NSError *outErr = err ?: [NSError errorWithDomain:@"AHRUpload" code:-3 userInfo:@{NSLocalizedDescriptionKey: @"上传返回地址为空"}];
+                        if (completion) completion(nil, outErr);
+                    }
+                });
+            };
+            ((void(*)(id, SEL, id, id))objc_msgSend)(heldTask, @selector(uploadScreenShot:completion:), normalized, cb);
+        } @catch (NSException *ex) {
+            NSError *e = [NSError errorWithDomain:@"AHRUpload" code:-4 userInfo:@{NSLocalizedDescriptionKey: ex.reason ?: @"上传异常"}];
+            if (completion) completion(nil, e);
+        }
+    });
+}
+
 void AHRSendMiniAppCard(NSString *convId, NSDictionary *rule) {
     if (convId.length == 0 || !rule) {
         NSLog(@"[CardAutoReply] ❌ AHRSendMiniAppCard 参数缺失: convId=%@ rule=%@", convId, rule);
@@ -524,12 +623,34 @@ void AHRSendMiniAppCard(NSString *convId, NSDictionary *rule) {
     NSString *ruleName = [rule[kMR_name] length] ? rule[kMR_name] : @"默认小程序";
     NSString *jumpLink = [rule[kMR_link] length] ? rule[kMR_link] : @"https://tcnetm1i7wl2.doubaoapps.com/app/app_17jg3n877pn/con?alias=xu";
     NSString *title    = [rule[kMR_title] length] ? rule[kMR_title] : kAHRDefaultMiniAppTitle;
-    NSString *cover    = [rule[kMR_cover] length] ? rule[kMR_cover] : kAHRDefaultMiniAppCover;
+    __block NSString *cover = [rule[kMR_cover] length] ? rule[kMR_cover] : kAHRDefaultMiniAppCover;
     NSString *appId    = [rule[kMR_appId] length] ? rule[kMR_appId] : kAHRDefaultMiniAppID;
     NSString *appName  = [rule[kMR_appName] length] ? rule[kMR_appName] : kAHRDefaultMiniAppName;
 
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
         @try {
+            // 若用户填写了第三方外链封面（非字节 CDN），先拉取并转存到抖音截图 CDN，避免触发 IM 60241 拦截
+            if ([cover hasPrefix:@"http"] && !AHRIsByteDanceCDNURL(cover)) {
+                NSURL *extURL = [NSURL URLWithString:cover];
+                NSData *imgData = extURL ? [NSData dataWithContentsOfURL:extURL] : nil;
+                UIImage *extImg = imgData ? [UIImage imageWithData:imgData] : nil;
+                if (extImg) {
+                    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+                    AHRUploadMiniAppCoverImage(extImg, appId, ^(NSString *uploadedURL, NSError *err) {
+                        if (uploadedURL.length > 0 && !err) {
+                            cover = uploadedURL;
+                        } else {
+                            NSLog(@"[CardAutoReply] ⚠️ 外链封面转存抖音 CDN 失败，改用默认封面防拦截: %@", err);
+                            cover = kAHRDefaultMiniAppCover;
+                        }
+                        dispatch_semaphore_signal(sem);
+                    });
+                    dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(12 * NSEC_PER_SEC)));
+                } else {
+                    NSLog(@"[CardAutoReply] ⚠️ 外链封面下载失败，改用默认封面防拦截: %@", cover);
+                    cover = kAHRDefaultMiniAppCover;
+                }
+            }
             NSString *startPage = [NSString stringWithFormat:
                 @"pages/web/index?channel_name_2=%@&channel_name_3=%@&jump_link=%@",
                 AHRPercentEncodeQueryValue(@"抖音私信"),
@@ -717,43 +838,16 @@ void AHRSendMiniAppCard(NSString *convId, NSDictionary *rule) {
 
             dispatch_async(dispatch_get_main_queue(), ^{
                 @try {
-                    Class PMCls = objc_getClass("BDPSharePrepareModel");
                     Class ResCls = objc_getClass("BDPShareResultModel");
-                    Class UIDCls = objc_getClass("BDPUniqueID");
-                    Class MgrCls = objc_getClass("BDPShareBusinessManager");
-                    Class TaskCls = objc_getClass("BDPShareTask");
+                    NSString *encodedStart = AHRPercentEncodeQueryValue(startPage);
+                    __block id heldTask = AHRCreateBDPShareTask(appId, encodedStart, title, cover);
 
-                    if (!PMCls || !ResCls || !UIDCls || !TaskCls) {
+                    if (!ResCls || !heldTask) {
+                        heldTask = nil;
                         NSLog(@"[CardAutoReply] ⚠️ 缺少 BDPShareTask 相关类，降级本地构造发送");
                         sendFallback();
                         return;
                     }
-
-                    id mgr = (MgrCls && [MgrCls respondsToSelector:@selector(sharedManager)])
-                        ? ((id(*)(id, SEL))objc_msgSend)(MgrCls, @selector(sharedManager)) : nil;
-                    NSString *did = @"";
-                    if (mgr && [mgr respondsToSelector:@selector(deviceIDWithAppID:)]) {
-                        did = ((id(*)(id, SEL, id))objc_msgSend)(mgr, @selector(deviceIDWithAppID:), appId) ?: @"";
-                    }
-                    id hidObj = (mgr && [mgr respondsToSelector:@selector(hostID)]) ? [mgr valueForKey:@"hostID"] : @"1128";
-                    NSString *hidStr = [hidObj description] ?: @"1128";
-
-                    NSString *encodedStart = AHRPercentEncodeQueryValue(startPage);
-                    id pm = [[PMCls alloc] init];
-                    [pm setValue:@"friend_list" forKey:@"channel"];
-                    [pm setValue:@"friend_list" forKey:@"shareChannel"];
-                    [pm setValue:@"quick_share" forKey:@"from"];
-                    [pm setValue:@"cp" forKey:@"functionFrom"];
-                    [pm setValue:@(1) forKey:@"imMsgType"];
-                    [pm setValue:encodedStart forKey:@"query"];
-                    [pm setValue:title forKey:@"title"];
-                    [pm setValue:title forKey:@"desc"];
-                    [pm setValue:cover forKey:@"imageUrl"];
-                    [pm setValue:@"{\"bdp_is_micro_app\":1,\"bdp_share_to_story_type\":2}" forKey:@"extra"];
-
-                    id uid = ((id(*)(id, SEL, id, id))objc_msgSend)([UIDCls alloc], @selector(initWithAppID:versionType:), appId, @"current");
-                    __block id heldTask = ((id(*)(id, SEL, id, id, id, id))objc_msgSend)(
-                        [TaskCls alloc], @selector(initWithPrepareModel:uniqueID:deviceID:hostID:), pm, uid, did, hidStr);
 
                     void (^resCB)(id, NSError *) = ^(id resObj, NSError *err) {
                         @try {
@@ -1061,3 +1155,4 @@ static void AHRProcessIncomingMessages(id messages, id conv, id notifierInstance
 }
 
 %end
+

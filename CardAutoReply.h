@@ -71,6 +71,9 @@ void AHRSendCard(NSString *convId, NSDictionary *rule);
 // 发送小程序卡片函数 (Type 110, aweType 110144)
 void AHRSendMiniAppCard(NSString *convId, NSDictionary *rule);
 
+// 上传本地封面图至抖音小程序截图 CDN（返回 byteimg.com URL，可复用约 30 天）
+void AHRUploadMiniAppCoverImage(UIImage *image, NSString *appId, void (^completion)(NSString *url, NSError *error));
+
 // 获取/记录当前活跃的会话 ID
 NSString *AHRGetActiveConversationID(void);
 void AHRSetActiveConversationID(NSString *cid);

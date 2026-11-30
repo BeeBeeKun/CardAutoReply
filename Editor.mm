@@ -1173,13 +1173,14 @@ static UIViewController *AHRTopVC(void);
 
 #pragma mark - 单条小程序卡片规则编辑页
 
-@interface AHRMiniAppRuleEditViewController : UIViewController <UITextFieldDelegate>
+@interface AHRMiniAppRuleEditViewController : UIViewController <UITextFieldDelegate, UIImagePickerControllerDelegate, UINavigationControllerDelegate>
 @property (nonatomic, strong) NSMutableDictionary *rule;
 @property (nonatomic, copy)   void (^onSave)(NSMutableDictionary *rule);
 @property (nonatomic, copy)   void (^onDelete)(void);
 @property (nonatomic, strong) NSMutableDictionary<NSString *, UITextField *> *fields;
 @property (nonatomic, strong) UILabel *pvTitle, *pvAppName, *pvLink;
 @property (nonatomic, strong) UIImageView *pvCover;
+@property (nonatomic, strong) UIButton *albumPickBtn;
 @property (nonatomic, strong) UIScrollView *scroll;
 @property (nonatomic, weak)   UITextField *activeField;
 @end
@@ -1372,32 +1373,45 @@ static UIViewController *AHRTopVC(void);
     iconV.tintColor = AHRAccent();
 
     UILabel *lab = [[UILabel alloc] init];
-    lab.text = @"封面图片 (选填)";
+    lab.text = @"封面 (选填)";
     lab.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
     lab.textColor = [UIColor secondaryLabelColor];
     lab.translatesAutoresizingMaskIntoConstraints = NO;
 
+    UIButton *albumBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    [albumBtn setTitle:@"🖼️ 相册选图" forState:UIControlStateNormal];
+    [albumBtn setTitleColor:AHRAccent() forState:UIControlStateNormal];
+    albumBtn.titleLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightSemibold];
+    albumBtn.translatesAutoresizingMaskIntoConstraints = NO;
+    [albumBtn addTarget:self action:@selector(openAlbumPicker) forControlEvents:UIControlEventTouchUpInside];
+    self.albumPickBtn = albumBtn;
+
     UIButton *pickBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    [pickBtn setTitle:@"📷 从当前聊天选取" forState:UIControlStateNormal];
-    [pickBtn setTitleColor:AHRAccent() forState:UIControlStateNormal];
-    pickBtn.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+    [pickBtn setTitle:@"💬 聊天图片" forState:UIControlStateNormal];
+    [pickBtn setTitleColor:AHRAccent2() forState:UIControlStateNormal];
+    pickBtn.titleLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightSemibold];
     pickBtn.translatesAutoresizingMaskIntoConstraints = NO;
     [pickBtn addTarget:self action:@selector(openImagePicker) forControlEvents:UIControlEventTouchUpInside];
+
+    UIStackView *btnRow = [[UIStackView alloc] initWithArrangedSubviews:@[albumBtn, pickBtn]];
+    btnRow.axis = UILayoutConstraintAxisHorizontal;
+    btnRow.spacing = 10;
+    btnRow.translatesAutoresizingMaskIntoConstraints = NO;
 
     UIView *headerLine = [[UIView alloc] init];
     headerLine.translatesAutoresizingMaskIntoConstraints = NO;
     [headerLine addSubview:lab];
-    [headerLine addSubview:pickBtn];
+    [headerLine addSubview:btnRow];
     [NSLayoutConstraint activateConstraints:@[
         [lab.leadingAnchor constraintEqualToAnchor:headerLine.leadingAnchor],
         [lab.centerYAnchor constraintEqualToAnchor:headerLine.centerYAnchor],
-        [pickBtn.trailingAnchor constraintEqualToAnchor:headerLine.trailingAnchor],
-        [pickBtn.centerYAnchor constraintEqualToAnchor:headerLine.centerYAnchor],
+        [btnRow.trailingAnchor constraintEqualToAnchor:headerLine.trailingAnchor],
+        [btnRow.centerYAnchor constraintEqualToAnchor:headerLine.centerYAnchor],
         [headerLine.heightAnchor constraintEqualToConstant:24],
     ]];
 
     UITextField *tf = [[UITextField alloc] init];
-    tf.placeholder = @"留空使用默认封面，或点击右上角选取聊天图片";
+    tf.placeholder = @"留空用默认图；选相册图片自动上传抖音CDN可复用";
     tf.text = self.rule[kMR_cover] ?: @"";
     tf.font = [UIFont systemFontOfSize:15];
     tf.textColor = [UIColor labelColor];
@@ -1429,6 +1443,57 @@ static UIViewController *AHRTopVC(void);
         [right.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-10],
     ]];
     return card;
+}
+
+- (void)openAlbumPicker {
+    if (![UIImagePickerController isSourceTypeAvailable:UIImagePickerControllerSourceTypePhotoLibrary]) {
+        UIAlertController *a = [UIAlertController alertControllerWithTitle:@"无法访问相册"
+            message:@"当前设备或权限不允许读取系统相册。" preferredStyle:UIAlertControllerStyleAlert];
+        [a addAction:[UIAlertAction actionWithTitle:@"知道了" style:UIAlertActionStyleDefault handler:nil]];
+        [self presentViewController:a animated:YES completion:nil];
+        return;
+    }
+    UIImagePickerController *picker = [[UIImagePickerController alloc] init];
+    picker.sourceType = UIImagePickerControllerSourceTypePhotoLibrary;
+    picker.delegate = self;
+    picker.modalPresentationStyle = UIModalPresentationPageSheet;
+    [self presentViewController:picker animated:YES completion:nil];
+}
+
+- (void)imagePickerControllerDidCancel:(UIImagePickerController *)picker {
+    [picker dismissViewControllerAnimated:YES completion:nil];
+}
+
+- (void)imagePickerController:(UIImagePickerController *)picker didFinishPickingMediaWithInfo:(NSDictionary<UIImagePickerControllerInfoKey, id> *)info {
+    UIImage *img = info[UIImagePickerControllerEditedImage] ?: info[UIImagePickerControllerOriginalImage];
+    [picker dismissViewControllerAnimated:YES completion:^{
+        if (!img) return;
+        self.pvCover.image = img;
+        self.albumPickBtn.enabled = NO;
+        [self.albumPickBtn setTitle:@"⏳ 上传中..." forState:UIControlStateNormal];
+
+        NSString *appId = [self.fields[kMR_appId].text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        __weak typeof(self) ws = self;
+        AHRUploadMiniAppCoverImage(img, appId, ^(NSString *url, NSError *error) {
+            ws.albumPickBtn.enabled = YES;
+            [ws.albumPickBtn setTitle:@"🖼️ 相册选图" forState:UIControlStateNormal];
+            if (url.length > 0 && !error) {
+                ws.fields[kMR_cover].text = url;
+                [ws refreshPreview];
+                UIAlertController *ok = [UIAlertController alertControllerWithTitle:@"封面上传成功"
+                    message:@"已通过抖音 BDPShareTask 上传至官方截图 CDN 并填入封面地址，后续每次发送都将直接复用此地址（有效期约 30 天）。"
+                    preferredStyle:UIAlertControllerStyleAlert];
+                [ok addAction:[UIAlertAction actionWithTitle:@"好的" style:UIAlertActionStyleDefault handler:nil]];
+                [ws presentViewController:ok animated:YES completion:nil];
+            } else {
+                UIAlertController *fail = [UIAlertController alertControllerWithTitle:@"封面上传失败"
+                    message:(error.localizedDescription ?: @"请确保当前处于可联网的抖音登录状态后重试。")
+                    preferredStyle:UIAlertControllerStyleAlert];
+                [fail addAction:[UIAlertAction actionWithTitle:@"知道了" style:UIAlertActionStyleDefault handler:nil]];
+                [ws presentViewController:fail animated:YES completion:nil];
+            }
+        });
+    }];
 }
 
 - (void)openImagePicker {
