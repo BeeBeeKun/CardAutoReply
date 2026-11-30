@@ -9,7 +9,7 @@
 set -e
 export THEOS="${THEOS:-$HOME/theos}"
 
-if [ -z "$DEVELOPER_DIR" ]; then
+if [ "$(uname)" = "Darwin" ] && [ -z "$DEVELOPER_DIR" ]; then
   if [ -d "/Library/Developer/CommandLineTools" ]; then
     export DEVELOPER_DIR="/Library/Developer/CommandLineTools"
   else

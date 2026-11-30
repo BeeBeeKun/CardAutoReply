@@ -9,19 +9,22 @@ on:
 
 jobs:
   build:
-    name: Build DEB & Dylib
-    runs-on: macos-14
+    name: Build DEB & Dylib (Linux)
+    runs-on: ubuntu-22.04
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
 
-      - name: Install Build Dependencies (ldid & dpkg)
+      - name: Install Linux Build Dependencies
         run: |
-          brew install ldid dpkg
+          sudo apt-get update
+          sudo apt-get install -y build-essential fakeroot rsync curl perl git libxml2 libtinfo6 xz-utils dpkg-dev
 
-      - name: Setup Theos & iOS SDKs
+      - name: Setup Theos, Linux iOS Toolchain & SDKs
         run: |
           git clone --recursive https://github.com/theos/theos.git ~/theos
+          mkdir -p ~/theos/toolchain
+          curl -sL https://github.com/L1ghtmann/llvm-project/releases/latest/download/iOSToolchain-x86_64.tar.xz | tar -xJ -C ~/theos/toolchain/
           rm -rf ~/theos/sdks
           git clone --depth=1 https://github.com/theos/sdks.git ~/theos/sdks
           echo "THEOS=$HOME/theos" >> $GITHUB_ENV

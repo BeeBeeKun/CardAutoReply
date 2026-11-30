@@ -91,6 +91,37 @@ void AHRSetActiveConversationID(NSString *cid) {
     [[self ud] synchronize];
 }
 
++ (NSMutableArray<NSMutableDictionary *> *)miniAppRules {
+    id rawObj = [[self ud] objectForKey:kAHRMiniAppRules];
+    if (!rawObj) {
+        // 首次使用预置默认测试规则「xu」
+        NSMutableDictionary *seed = [@{
+            kMR_name:    @"xu",
+            kMR_link:    @"https://tcnetm1i7wl2.doubaoapps.com/app/app_17jg3n877pn/con?alias=xu",
+            kMR_title:   @"点击咨询",
+            kMR_cover:   @"",
+            kMR_appId:   @"ttdffea94340c22af901",
+            kMR_appName: @"成长伙伴"
+        } mutableCopy];
+        [[self ud] setObject:@[seed] forKey:kAHRMiniAppRules];
+        [[self ud] synchronize];
+        return [NSMutableArray arrayWithObject:seed];
+    }
+    NSArray *raw = [rawObj isKindOfClass:[NSArray class]] ? (NSArray *)rawObj : @[];
+    NSMutableArray *out = [NSMutableArray array];
+    for (id d in raw) {
+        if ([d isKindOfClass:[NSDictionary class]]) {
+            [out addObject:[d mutableCopy]];
+        }
+    }
+    return out;
+}
+
++ (void)saveMiniAppRules:(NSArray *)rules {
+    [[self ud] setObject:(rules ?: @[]) forKey:kAHRMiniAppRules];
+    [[self ud] synchronize];
+}
+
 + (NSArray<NSString *> *)splitKeywords:(NSString *)kw {
     static NSCharacterSet *seps = nil;
     static dispatch_once_t once;
@@ -248,15 +279,55 @@ static NSString *AHRTIMXText(id msg) {
     return result.length ? result : nil;
 }
 
+static NSString *AHRPercentEncodeQueryValue(NSString *str) {
+    if (!str || str.length == 0) return @"";
+    NSMutableCharacterSet *set = [[NSCharacterSet URLQueryAllowedCharacterSet] mutableCopy];
+    [set removeCharactersInString:@":/?#[]@!$&'()*+,;="];
+    return [str stringByAddingPercentEncodingWithAllowedCharacters:set] ?: str;
+}
+
 static NSString *AHRWrapAwemeWebViewURL(NSString *targetUrl) {
     if (!targetUrl || targetUrl.length == 0) return @"";
     if ([targetUrl hasPrefix:@"aweme://"]) return targetUrl;
-    
-    // 对特殊字符进行 URL 编码
-    NSMutableCharacterSet *set = [[NSCharacterSet URLQueryAllowedCharacterSet] mutableCopy];
-    [set removeCharactersInString:@":/?#[]@!$&'()*+,;="];
-    NSString *encoded = [targetUrl stringByAddingPercentEncodingWithAllowedCharacters:set];
-    return [NSString stringWithFormat:@"aweme://webview/?url=%@&%%", encoded];
+    return [NSString stringWithFormat:@"aweme://webview/?url=%@&%%", AHRPercentEncodeQueryValue(targetUrl)];
+}
+
+static void AHRDispatchSendMessageModel(IESIMSendMessageModel *model, NSString *tag) {
+    Class SenderCls = objc_getClass("IESIMMessageSender");
+    if (!SenderCls) {
+        NSLog(@"[CardAutoReply] ❌ 缺少 IESIMMessageSender，发送中止");
+        return;
+    }
+
+    id sender = nil;
+    if ([SenderCls respondsToSelector:@selector(sharedSender)]) {
+        sender = [SenderCls performSelector:@selector(sharedSender)];
+    } else if ([SenderCls respondsToSelector:@selector(defaultSender)]) {
+        sender = [SenderCls performSelector:@selector(defaultSender)];
+    } else if ([SenderCls respondsToSelector:@selector(sender)]) {
+        sender = [SenderCls performSelector:@selector(sender)];
+    }
+    if (!sender) {
+        sender = [[SenderCls alloc] init];
+    }
+
+    NSLog(@"[CardAutoReply] 🚀 准备发送【%@】: type=%lld aweType=%@",
+          tag, (long long)model.messageType, model.messageContentDict[@"aweType"]);
+    if ([sender respondsToSelector:@selector(asyncSendMessage:completion:)]) {
+        [sender asyncSendMessage:model completion:^(id result){
+            @try {
+                if ([result isKindOfClass:[NSError class]])
+                    NSLog(@"[CardAutoReply] ❌ [%@] 发送失败: %@", tag, result);
+                else
+                    NSLog(@"[CardAutoReply] ✅ [%@] 发送成功/回调 result=%@ (类:%@)", tag, result, [result class]);
+            } @catch (__unused NSException *e) {}
+        }];
+    } else if ([sender respondsToSelector:@selector(sendMessage:)]) {
+        [sender sendMessage:model];
+        NSLog(@"[CardAutoReply] ✅ [%@] 已调用 sendMessage:(同步)", tag);
+    } else {
+        NSLog(@"[CardAutoReply] ❌ [%@] IESIMMessageSender 无可用发送方法", tag);
+    }
 }
 
 #pragma mark - 发送卡片
@@ -421,38 +492,214 @@ void AHRSendCard(NSString *convId, NSDictionary *rule) {
             }
 
             model.messageContentDict = contentDict;
-
-            id sender = nil;
-            if ([SenderCls respondsToSelector:@selector(sharedSender)]) {
-                sender = [SenderCls performSelector:@selector(sharedSender)];
-            } else if ([SenderCls respondsToSelector:@selector(defaultSender)]) {
-                sender = [SenderCls performSelector:@selector(defaultSender)];
-            } else if ([SenderCls respondsToSelector:@selector(sender)]) {
-                sender = [SenderCls performSelector:@selector(sender)];
-            }
-            if (!sender) {
-                sender = [[SenderCls alloc] init];
-            }
-
-            NSLog(@"[CardAutoReply] 🚀 准备发送【%@】外壳卡片: conv=%@ type=%lld aweType=%@ title=%@",
-                  shell, convId, (long long)model.messageType, contentDict[@"aweType"], finalTitle);
-            if ([sender respondsToSelector:@selector(asyncSendMessage:completion:)]) {
-                [sender asyncSendMessage:model completion:^(id result){
-                    @try {
-                        if ([result isKindOfClass:[NSError class]])
-                            NSLog(@"[CardAutoReply] ❌ 发送失败: %@", result);
-                        else
-                            NSLog(@"[CardAutoReply] ✅ 发送成功/回调 result=%@ (类:%@)", result, [result class]);
-                    } @catch (__unused NSException *e) {}
-                }];
-            } else if ([sender respondsToSelector:@selector(sendMessage:)]) {
-                [sender sendMessage:model];
-                NSLog(@"[CardAutoReply] ✅ 已调用 sendMessage:(同步)");
-            } else {
-                NSLog(@"[CardAutoReply] ❌ IESIMMessageSender 无可用发送方法");
-            }
+            AHRDispatchSendMessageModel(model, [NSString stringWithFormat:@"%@外壳:%@", shell, finalTitle]);
         } @catch (NSException *e) {
             NSLog(@"[CardAutoReply] ❌ 发送异常: %@", e);
+        }
+    });
+}
+
+#pragma mark - 发送小程序卡片 (Type 110, aweType 110144)
+
+static NSString * const kAHRDefaultMiniAppID     = @"ttdffea94340c22af901";
+static NSString * const kAHRDefaultMiniAppName   = @"成长伙伴";
+static NSString * const kAHRDefaultMiniAppTitle  = @"点击咨询";
+static NSString * const kAHRDefaultMiniAppIcon   = @"https://p3-developer-sign.bytemaimg.com/tos-cn-i-ke512zj2cu/400cf8321e514021aeb7db7122c98431~tplv-ke512zj2cu-jpg.jpeg?lk3s=9faec0cc&x-expires=2742128606&x-signature=ESKrhw9nHQcuvH9G66TWTCK1o14%3D";
+static NSString * const kAHRDefaultMiniAppCover  = @"https://p26-app-share-sign.byteimg.com/tos-cn-i-awo21zz5bw/im-screenshot/CwcwRjjwNDnESpp4HAYOzT5dB7?lk3s=3783c97d&x-expires=1798641100&x-signature=v2vO0hpnE0KeAJRys%2F%2FLuxQV0ao%3D";
+static NSString * const kAHRDefaultMiniAppLynx   = @"aweme://lynxview/?ab_params=im_card_collection&bundle=message_card_wechat_applet/template.js&channel=im_commerce_card_normal_v2&dynamic=1&surl=https%3A%2F%2Flf-dy-sourcecdn-tos.bytegecko.com%2Fobj%2Fbyte-gurd-source%2Ffe%2Fdouyin%2Fim%2Fim_commerce_card_normal_v2%2Fmessage_card_wechat_applet%2Ftemplate.js";
+static NSString * const kAHRDefaultMiniAppIdSign = @"{\"id\":\"client_im_share_microapp_\",\"sign\":\"df3e9043a1d1a5cee818f065c35616102e96a70ba5c559ee0c0e8b485864e132\"}";
+
+void AHRSendMiniAppCard(NSString *convId, NSDictionary *rule) {
+    if (convId.length == 0 || !rule) {
+        NSLog(@"[CardAutoReply] ❌ AHRSendMiniAppCard 参数缺失: convId=%@ rule=%@", convId, rule);
+        return;
+    }
+
+    Class ModelCls = objc_getClass("IESIMSendMessageModel");
+    if (!ModelCls) {
+        NSLog(@"[CardAutoReply] ❌ 缺少 IESIMSendMessageModel，小程序发送中止");
+        return;
+    }
+
+    NSString *ruleName = [rule[kMR_name] length] ? rule[kMR_name] : @"默认小程序";
+    NSString *jumpLink = [rule[kMR_link] length] ? rule[kMR_link] : @"https://tcnetm1i7wl2.doubaoapps.com/app/app_17jg3n877pn/con?alias=xu";
+    NSString *title    = [rule[kMR_title] length] ? rule[kMR_title] : kAHRDefaultMiniAppTitle;
+    NSString *cover    = [rule[kMR_cover] length] ? rule[kMR_cover] : kAHRDefaultMiniAppCover;
+    NSString *appId    = [rule[kMR_appId] length] ? rule[kMR_appId] : kAHRDefaultMiniAppID;
+    NSString *appName  = [rule[kMR_appName] length] ? rule[kMR_appName] : kAHRDefaultMiniAppName;
+
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        @try {
+            NSString *startPage = [NSString stringWithFormat:
+                @"pages/web/index?channel_name_2=%@&channel_name_3=%@&jump_link=%@",
+                AHRPercentEncodeQueryValue(@"抖音私信"),
+                AHRPercentEncodeQueryValue(@"H5链接生成卡片"),
+                AHRPercentEncodeQueryValue(jumpLink)];
+
+            NSDateFormatter *df = [[NSDateFormatter alloc] init];
+            [df setDateFormat:@"yyyyMMddHHmmss"];
+            NSString *uniqId = [NSString stringWithFormat:@"S%@%08x%08x",
+                                [df stringFromDate:[NSDate date]],
+                                arc4random(), arc4random()];
+
+            NSString *microappSchema = [NSString stringWithFormat:
+                @"sslocal://microapp?app_id=%@&bdp_log=%@&referer_info=%@&scene=024001&start_page=%@&uniq_id=%@&version=v2&version_type=current",
+                AHRPercentEncodeQueryValue(appId),
+                AHRPercentEncodeQueryValue(@"{\"image_type\":\"developer_upload\"}"),
+                AHRPercentEncodeQueryValue(@"{}"),
+                AHRPercentEncodeQueryValue(startPage),
+                uniqId];
+
+            NSDictionary *bdpLog = @{
+                @"_param_for_special": @"micro_app",
+                @"anchor_id": @"",
+                @"author_id": @"",
+                @"chat_type": @"",
+                @"conversation_id": @"",
+                @"enter_from_merge": @"chat",
+                @"enter_position": @"chat",
+                @"entrance_form": @"share",
+                @"from_uid": @"",
+                @"im_card_type": @"microapp_message_card_wechat_applet",
+                @"im_chat_enter_from": @"",
+                @"is_sender": @"",
+                @"launch_from": @"chat",
+                @"location": @"chat",
+                @"mp_id": appId,
+                @"mp_name": appName,
+                @"previous_page": @"",
+                @"room_id": @"",
+                @"to_uid": @"",
+                @"video_id": @""
+            };
+
+            NSDictionary *rawDict = @{
+                @"bottom": @{
+                    @"content": cover,
+                    @"type": @"im-image",
+                    @"ui_info": @{ @"background_1": @"#FFFFFF" }
+                },
+                @"bottom_content": @{ @"type": @"im-image" },
+                @"bottom_left_bottom": @{
+                    @"content": @[
+                        @{ @"content": @"applet", @"type": @"im-icon" },
+                        @{ @"content": @"小程序", @"type": @"im-text" }
+                    ],
+                    @"type": @"im-graphic-text"
+                },
+                @"content_top": @{
+                    @"content": title,
+                    @"type": @"im-text"
+                },
+                @"top": @{
+                    @"content": @[
+                        @{ @"content": kAHRDefaultMiniAppIcon, @"type": @"im-image" },
+                        @{ @"content": appName, @"type": @"im-text" }
+                    ],
+                    @"type": @"im-graphic-text"
+                },
+                @"whole_card": @{
+                    @"action_info": @[
+                        @{
+                            @"action": @"tap",
+                            @"event": @"openSchema",
+                            @"params": @{
+                                @"params": @{ @"bdp_log": bdpLog },
+                                @"schema": microappSchema
+                            }
+                        },
+                        @{
+                            @"action": @"onLoad",
+                            @"event": @"preloadMiniApp",
+                            @"params": @{ @"schema": microappSchema }
+                        },
+                        @{
+                            @"action": @"onShow",
+                            @"event": @"requestAndUpdate",
+                            @"extra": @{
+                                @"is_lose_efficacy": @(1),
+                                @"use_local_storage": @(1)
+                            },
+                            @"params": @{
+                                @"extra_params": @{ @"unique_id": @"client_im_share_microapp_" },
+                                @"method": @"post",
+                                @"params": @{
+                                    @"card_type": @"",
+                                    @"conversation_short_id": @"",
+                                    @"from_uid": @"",
+                                    @"message_id": @""
+                                },
+                                @"url": @"https://aweme.snssdk.com/aweme/v1/im/bullet/common_event/request_and_update"
+                            }
+                        }
+                    ],
+                    @"extra_info": @{
+                        @"card_id": @"",
+                        @"is_sendLog_delay": @(1),
+                        @"log_info": @{
+                            @"_param_for_special": @"micro_app",
+                            @"enter_from_merge": @"chat",
+                            @"enter_position": @"chat",
+                            @"entrance_form": @"share",
+                            @"mp_card_type": @"new",
+                            @"mp_id": appId,
+                            @"mp_name": appName,
+                            @"picture_type": @"developer_upload"
+                        },
+                        @"log_info_click": @{ @"click_type": @"card_im_applet_click" }
+                    }
+                }
+            };
+
+            NSData *rawData = [NSJSONSerialization dataWithJSONObject:rawDict options:0 error:nil];
+            NSString *rawStr = rawData ? [[NSString alloc] initWithData:rawData encoding:NSUTF8StringEncoding] : @"{}";
+            NSString *descText = [NSString stringWithFormat:@"[小程序]%@", title];
+
+            IESIMSendMessageModel *model = [[ModelCls alloc] initWithConversationId:convId];
+            model.messageType = 110;
+            model.messageContentDict = @{
+                @"ab_params": @{},
+                @"aweType": @(110144),
+                @"aweme_info": @{
+                    @"cover_url": @{
+                        @"data_size": @(0),
+                        @"height": @(0),
+                        @"uri": @"",
+                        @"url_list": @[],
+                        @"width": @(0)
+                    },
+                    @"item_id": @""
+                },
+                @"cover_url": @{
+                    @"uri": @"",
+                    @"url_list": @[]
+                },
+                @"description": descText,
+                @"im_dynamic_patch": @{
+                    @"card_key": @"message_card_wechat_applet",
+                    @"card_type": @"microapp_message_card_wechat_applet",
+                    @"default_height": @(217),
+                    @"default_width": @(212),
+                    @"id": kAHRDefaultMiniAppIdSign,
+                    @"raw_data": rawStr,
+                    @"scene_type": @"microapp",
+                    @"schema": kAHRDefaultMiniAppLynx
+                },
+                @"is_system_type": @(NO),
+                @"item_id": @"",
+                @"live_info": @{},
+                @"log_params": @{},
+                @"push_detail": descText,
+                @"receiver_description": @"",
+                @"receiver_push_detail": @"",
+                @"schema": @"",
+                @"share_id": @"",
+                @"ui_info": @{}
+            };
+
+            AHRDispatchSendMessageModel(model, [NSString stringWithFormat:@"小程序:%@", ruleName]);
+        } @catch (NSException *e) {
+            NSLog(@"[CardAutoReply] ❌ 小程序卡片发送异常: %@", e);
         }
     });
 }

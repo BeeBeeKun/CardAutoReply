@@ -10,9 +10,19 @@
 #import <objc/message.h>
 #import "CardAutoReply.h"
 
-static NSString * const kAHRPanelItemSettings = @"自动回复卡片";
-static NSString * const kAHRPanelItemSendCard = @"发送卡片";
+static NSString * const kAHRPanelItemSettings        = @"自动回复卡片";
+static NSString * const kAHRPanelItemSendCard        = @"发送卡片";
+static NSString * const kAHRPanelItemMiniAppSettings = @"小程序卡片";
+static NSString * const kAHRPanelItemSendMiniApp     = @"发送小程序";
 static NSString * const kAHRIconURL = @"https://cayeye.uno/cared.png";
+
+static BOOL AHRIsOurPanelLabel(NSString *label) {
+    if (![label isKindOfClass:[NSString class]]) return NO;
+    return [label isEqualToString:kAHRPanelItemSettings]
+        || [label isEqualToString:kAHRPanelItemSendCard]
+        || [label isEqualToString:kAHRPanelItemMiniAppSettings]
+        || [label isEqualToString:kAHRPanelItemSendMiniApp];
+}
 
 @interface AWEIMPlatformChatPanelModel : NSObject
 @property (nonatomic) unsigned long long chatPanelType;
@@ -211,6 +221,98 @@ static void AHRHandleSendCard(UIView *panelView) {
     [top presentViewController:actionSheet animated:YES completion:nil];
 }
 
+// 主动发送小程序卡片处理
+static void AHRHandleSendMiniApp(UIView *panelView) {
+    UIViewController *top = AHRFindViewController(panelView);
+    if (!top) {
+        UIWindow *w = UIApplication.sharedApplication.keyWindow;
+        top = w.rootViewController;
+        while (top.presentedViewController) top = top.presentedViewController;
+    }
+    if (!top) return;
+
+    NSArray *rules = [AHRStore miniAppRules];
+    if (rules.count == 0) {
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"暂无小程序规则"
+            message:@"请先在「小程序卡片」中添加至少一条小程序规则！"
+            preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"去添加" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+            [AHRMiniAppEditor present];
+        }]];
+        [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+        [top presentViewController:alert animated:YES completion:nil];
+        return;
+    }
+
+    NSString *convId = AHRFindConversationIdForView(panelView);
+    if (convId.length == 0) {
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"未检测到当前会话"
+            message:@"未能自动获取当前私信会话ID，请先发送任意一条消息后再试。"
+            preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleCancel handler:nil]];
+        [top presentViewController:alert animated:YES completion:nil];
+        return;
+    }
+
+    UIAlertController *actionSheet = [UIAlertController alertControllerWithTitle:@"选择要发送的小程序规则"
+        message:@"点击对应规则将立即发送 Type 110 小程序卡片"
+        preferredStyle:UIAlertControllerStyleActionSheet];
+
+    for (NSInteger i = 0; i < (NSInteger)rules.count; i++) {
+        NSDictionary *r = rules[i];
+        NSString *name  = [r[kMR_name] length] ? r[kMR_name] : [NSString stringWithFormat:@"规则 %ld", (long)(i + 1)];
+        NSString *title = [r[kMR_title] length] ? r[kMR_title] : @"点击咨询";
+        NSString *btnTitle = [NSString stringWithFormat:@"🧩 %@ · %@", name, title];
+        [actionSheet addAction:[UIAlertAction actionWithTitle:btnTitle style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+            AHRSendMiniAppCard(convId, r);
+            NSLog(@"[CardAutoReply] 用户选择发送小程序[%ld]: conv=%@ name=%@ link=%@", (long)i, convId, name, r[kMR_link]);
+        }]];
+    }
+
+    [actionSheet addAction:[UIAlertAction actionWithTitle:@"去管理小程序规则..." style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        [AHRMiniAppEditor present];
+    }]];
+    [actionSheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+
+    if (actionSheet.popoverPresentationController) {
+        actionSheet.popoverPresentationController.sourceView = panelView;
+        actionSheet.popoverPresentationController.sourceRect = panelView.bounds;
+    }
+
+    [top presentViewController:actionSheet animated:YES completion:nil];
+}
+
+static BOOL AHREnsurePanelItem(NSMutableArray *newArr, Class MC, unsigned long long sModelType,
+                               NSString *labelText, UIImage *icon, NSUInteger insertIndex,
+                               void (^actionBlock)(void)) {
+    for (id m in newArr) {
+        @try {
+            if ([[m valueForKey:@"labelText"] isEqualToString:labelText]) {
+                return NO;
+            }
+        } @catch (__unused NSException *e) {}
+    }
+
+    AWEIMChatPanelModel *item = [[MC alloc] initWithDefault];
+    if (!item) return NO;
+
+    item.modelType = sModelType;
+    item.isUnavailable = NO;
+    item.labelText = labelText;
+    @try {
+        if ([item respondsToSelector:@selector(setIconUrlLight:)]) {
+            ((void(*)(id, SEL, id))objc_msgSend)(item, @selector(setIconUrlLight:), kAHRIconURL);
+            ((void(*)(id, SEL, id))objc_msgSend)(item, @selector(setIconUrlDark:),  kAHRIconURL);
+        }
+    } @catch (__unused NSException *e) {}
+    if (icon) item.buttonImage = icon;
+    item.didSelectedAction = actionBlock;
+
+    NSUInteger safeIdx = MIN(insertIndex, newArr.count);
+    [newArr insertObject:item atIndex:safeIdx];
+    return YES;
+}
+
 %hook AWEIMPlusPanelView
 
 %new
@@ -238,82 +340,45 @@ static void AHRHandleSendCard(UIView *panelView) {
 
         AHRPreloadRemoteIcon();
         UIImage *icon = AHRRemoteIcon();
+        __weak typeof(self) weakSelf = self;
 
         // 1. 注入「发送卡片」项
-        BOOL hasSendCard = NO;
-        for (id m in newArr) {
-            @try {
-                if ([[m valueForKey:@"labelText"] isEqualToString:kAHRPanelItemSendCard]) {
-                    hasSendCard = YES;
-                    break;
-                }
-            } @catch (__unused NSException *e) {}
-        }
-        if (!hasSendCard) {
-            AWEIMChatPanelModel *mSend = [[MC alloc] initWithDefault];
-            if (mSend) {
-                mSend.modelType = sModelType;
-                mSend.isUnavailable = NO;
-                mSend.labelText = kAHRPanelItemSendCard;
-                @try {
-                    if ([mSend respondsToSelector:@selector(setIconUrlLight:)]) {
-                        ((void(*)(id, SEL, id))objc_msgSend)(mSend, @selector(setIconUrlLight:), kAHRIconURL);
-                        ((void(*)(id, SEL, id))objc_msgSend)(mSend, @selector(setIconUrlDark:),  kAHRIconURL);
-                    }
-                } @catch (__unused NSException *e) {}
-                if (icon) mSend.buttonImage = icon;
-
-                __weak typeof(self) weakSelf = self;
-                mSend.didSelectedAction = ^{
-                    NSLog(@"[CardAutoReply] 面板「发送卡片」被点击");
-                    NSString *cid = AHRFindConversationIdForView(weakSelf);
-                    if (cid.length) AHRSetActiveConversationID(cid);
-                    AHRHandleSendCard(weakSelf);
-                };
-                [newArr insertObject:mSend atIndex:0];
-                modified = YES;
-            }
-        }
+        modified |= AHREnsurePanelItem(newArr, MC, sModelType, kAHRPanelItemSendCard, icon, 0, ^{
+            NSLog(@"[CardAutoReply] 面板「发送卡片」被点击");
+            NSString *cid = AHRFindConversationIdForView(weakSelf);
+            if (cid.length) AHRSetActiveConversationID(cid);
+            AHRHandleSendCard(weakSelf);
+        });
 
         // 2. 注入「自动回复卡片」项
-        BOOL hasSettings = NO;
-        for (id m in newArr) {
-            @try {
-                if ([[m valueForKey:@"labelText"] isEqualToString:kAHRPanelItemSettings]) {
-                    hasSettings = YES;
-                    break;
-                }
-            } @catch (__unused NSException *e) {}
-        }
-        if (!hasSettings) {
-            AWEIMChatPanelModel *mSet = [[MC alloc] initWithDefault];
-            if (mSet) {
-                mSet.modelType = sModelType;
-                mSet.isUnavailable = NO;
-                mSet.labelText = kAHRPanelItemSettings;
-                @try {
-                    if ([mSet respondsToSelector:@selector(setIconUrlLight:)]) {
-                        ((void(*)(id, SEL, id))objc_msgSend)(mSet, @selector(setIconUrlLight:), kAHRIconURL);
-                        ((void(*)(id, SEL, id))objc_msgSend)(mSet, @selector(setIconUrlDark:),  kAHRIconURL);
-                    }
-                } @catch (__unused NSException *e) {}
-                if (icon) mSet.buttonImage = icon;
-
-                __weak typeof(self) weakSelf = self;
-                mSet.didSelectedAction = ^{
-                    NSLog(@"[CardAutoReply] 面板「自动回复卡片」设置被点击");
-                    NSString *cid = AHRFindConversationIdForView(weakSelf);
-                    if (cid.length) AHRSetActiveConversationID(cid);
-                    Class ed = objc_getClass("AHRCardAutoReplyEditor");
-                    if ([ed respondsToSelector:@selector(present)]) {
-                        ((void(*)(id, SEL))objc_msgSend)(ed, @selector(present));
-                    }
-                };
-                NSUInteger insIdx = (newArr.count > 1) ? 1 : newArr.count;
-                [newArr insertObject:mSet atIndex:insIdx];
-                modified = YES;
+        modified |= AHREnsurePanelItem(newArr, MC, sModelType, kAHRPanelItemSettings, icon, 1, ^{
+            NSLog(@"[CardAutoReply] 面板「自动回复卡片」设置被点击");
+            NSString *cid = AHRFindConversationIdForView(weakSelf);
+            if (cid.length) AHRSetActiveConversationID(cid);
+            Class ed = objc_getClass("AHRCardAutoReplyEditor");
+            if ([ed respondsToSelector:@selector(present)]) {
+                ((void(*)(id, SEL))objc_msgSend)(ed, @selector(present));
             }
-        }
+        });
+
+        // 3. 注入「发送小程序」项
+        modified |= AHREnsurePanelItem(newArr, MC, sModelType, kAHRPanelItemSendMiniApp, icon, 2, ^{
+            NSLog(@"[CardAutoReply] 面板「发送小程序」被点击");
+            NSString *cid = AHRFindConversationIdForView(weakSelf);
+            if (cid.length) AHRSetActiveConversationID(cid);
+            AHRHandleSendMiniApp(weakSelf);
+        });
+
+        // 4. 注入「小程序卡片」项
+        modified |= AHREnsurePanelItem(newArr, MC, sModelType, kAHRPanelItemMiniAppSettings, icon, 3, ^{
+            NSLog(@"[CardAutoReply] 面板「小程序卡片」设置被点击");
+            NSString *cid = AHRFindConversationIdForView(weakSelf);
+            if (cid.length) AHRSetActiveConversationID(cid);
+            Class ed = objc_getClass("AHRMiniAppEditor");
+            if ([ed respondsToSelector:@selector(present)]) {
+                ((void(*)(id, SEL))objc_msgSend)(ed, @selector(present));
+            }
+        });
 
         if (modified) {
             self.chatPanelModelArray = [newArr copy];
@@ -359,7 +424,7 @@ static void AHRHandleSendCard(UIView *panelView) {
         if (idx >= 0 && idx < (long long)arr.count) {
             id m = arr[idx];
             NSString *label = [m valueForKey:@"labelText"];
-            if (([label isEqualToString:kAHRPanelItemSettings] || [label isEqualToString:kAHRPanelItemSendCard]) &&
+            if (AHRIsOurPanelLabel(label) &&
                 [cell isKindOfClass:UIView.class]) {
                 UIView *root = [cell respondsToSelector:@selector(contentView)] ? [cell contentView] : cell;
                 UIImageView *iv = AHRFindImageView(root);
@@ -384,7 +449,7 @@ static void AHRHandleSendCard(UIView *panelView) {
         if (idx >= 0 && idx < (long long)arr.count) {
             id m = arr[idx];
             NSString *label = [m valueForKey:@"labelText"];
-            if ([label isEqualToString:kAHRPanelItemSettings] || [label isEqualToString:kAHRPanelItemSendCard]) {
+            if (AHRIsOurPanelLabel(label)) {
                 id block = [m valueForKey:@"didSelectedAction"];
                 if (block) ((void(^)(void))block)();
                 return;

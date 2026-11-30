@@ -1171,6 +1171,620 @@ static UIViewController *AHRTopVC(void);
 
 @end
 
+#pragma mark - 单条小程序卡片规则编辑页
+
+@interface AHRMiniAppRuleEditViewController : UIViewController <UITextFieldDelegate>
+@property (nonatomic, strong) NSMutableDictionary *rule;
+@property (nonatomic, copy)   void (^onSave)(NSMutableDictionary *rule);
+@property (nonatomic, copy)   void (^onDelete)(void);
+@property (nonatomic, strong) NSMutableDictionary<NSString *, UITextField *> *fields;
+@property (nonatomic, strong) UILabel *pvTitle, *pvAppName, *pvLink;
+@property (nonatomic, strong) UIImageView *pvCover;
+@property (nonatomic, strong) UIScrollView *scroll;
+@property (nonatomic, weak)   UITextField *activeField;
+@end
+
+@implementation AHRMiniAppRuleEditViewController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"编辑小程序卡片";
+    self.fields = [NSMutableDictionary dictionary];
+    if (@available(iOS 13.0, *)) self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
+    else self.view.backgroundColor = [UIColor whiteColor];
+
+    self.navigationItem.rightBarButtonItem =
+        [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemSave
+            target:self action:@selector(save)];
+    self.navigationItem.leftBarButtonItem =
+        [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemCancel
+            target:self action:@selector(cancel)];
+
+    UIScrollView *scroll = [[UIScrollView alloc] init];
+    scroll.alwaysBounceVertical = YES;
+    scroll.keyboardDismissMode = UIScrollViewKeyboardDismissModeInteractive;
+    scroll.translatesAutoresizingMaskIntoConstraints = NO;
+    self.scroll = scroll;
+    [self.view addSubview:scroll];
+
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(kbWillChange:)
+        name:UIKeyboardWillChangeFrameNotification object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(kbWillHide:)
+        name:UIKeyboardWillHideNotification object:nil];
+    [NSLayoutConstraint activateConstraints:@[
+        [scroll.topAnchor constraintEqualToAnchor:self.view.topAnchor],
+        [scroll.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [scroll.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [scroll.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
+    ]];
+
+    UIStackView *stack = [[UIStackView alloc] init];
+    stack.axis = UILayoutConstraintAxisVertical;
+    stack.spacing = 16;
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    [scroll addSubview:stack];
+    [NSLayoutConstraint activateConstraints:@[
+        [stack.topAnchor constraintEqualToAnchor:scroll.topAnchor constant:20],
+        [stack.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:18],
+        [stack.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-18],
+        [stack.bottomAnchor constraintEqualToAnchor:scroll.bottomAnchor constant:-24],
+    ]];
+
+    [stack addArrangedSubview:[self buildPreviewCard]];
+    [stack addArrangedSubview:[self fieldRowKey:kMR_name    icon:@"tag.fill" title:@"规则名称" placeholder:@"必填，用于发送时选择，如: xu" keyboard:UIKeyboardTypeDefault]];
+    [stack addArrangedSubview:[self fieldRowKey:kMR_link    icon:@"link" title:@"跳转链接 (jump_link)" placeholder:@"https://tcnetm1i7wl2.doubaoapps.com/app/.../con?alias=..." keyboard:UIKeyboardTypeURL]];
+    [stack addArrangedSubview:[self fieldRowKey:kMR_title   icon:@"textformat" title:@"卡片标题" placeholder:@"留空默认: 点击咨询" keyboard:UIKeyboardTypeDefault]];
+    [stack addArrangedSubview:[self buildCoverRow]];
+    [stack addArrangedSubview:[self fieldRowKey:kMR_appId   icon:@"app.badge" title:@"小程序 AppID (选填)" placeholder:@"留空默认: ttdffea94340c22af901" keyboard:UIKeyboardTypeASCIICapable]];
+    [stack addArrangedSubview:[self fieldRowKey:kMR_appName icon:@"sparkles" title:@"小程序名称 (选填)" placeholder:@"留空默认: 成长伙伴" keyboard:UIKeyboardTypeDefault]];
+
+    UIButton *testBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    [testBtn setTitle:@"🚀 发送此小程序到当前聊天" forState:UIControlStateNormal];
+    [testBtn setTitleColor:AHRAccent() forState:UIControlStateNormal];
+    testBtn.titleLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
+    [testBtn addTarget:self action:@selector(testSendCurrentMiniApp) forControlEvents:UIControlEventTouchUpInside];
+    [stack addArrangedSubview:testBtn];
+
+    if (self.onDelete) {
+        UIButton *del = [UIButton buttonWithType:UIButtonTypeSystem];
+        [del setTitle:@"删除此小程序规则" forState:UIControlStateNormal];
+        [del setTitleColor:[UIColor systemRedColor] forState:UIControlStateNormal];
+        del.titleLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
+        [del addTarget:self action:@selector(deleteRule) forControlEvents:UIControlEventTouchUpInside];
+        [stack addArrangedSubview:del];
+    }
+    [self refreshPreview];
+}
+
+- (UIView *)buildPreviewCard {
+    UIVisualEffectView *glass = AHRGlassView();
+    glass.translatesAutoresizingMaskIntoConstraints = NO;
+    [glass.heightAnchor constraintEqualToConstant:104].active = YES;
+    UIView *content = glass.contentView;
+
+    self.pvCover = [[UIImageView alloc] init];
+    self.pvCover.translatesAutoresizingMaskIntoConstraints = NO;
+    self.pvCover.contentMode = UIViewContentModeScaleAspectFill;
+    self.pvCover.backgroundColor = [UIColor colorWithWhite:0.5 alpha:0.18];
+    self.pvCover.image = AHRSymbol(@"app.gift.fill", 24);
+    self.pvCover.tintColor = AHRAccent();
+    AHRRoundContinuous(self.pvCover, 14);
+    [content addSubview:self.pvCover];
+
+    self.pvAppName = [[UILabel alloc] init];
+    self.pvAppName.translatesAutoresizingMaskIntoConstraints = NO;
+    self.pvAppName.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
+    self.pvAppName.textColor = [UIColor secondaryLabelColor];
+
+    self.pvTitle = [[UILabel alloc] init];
+    self.pvTitle.translatesAutoresizingMaskIntoConstraints = NO;
+    self.pvTitle.font = [UIFont systemFontOfSize:16 weight:UIFontWeightBold];
+    self.pvTitle.textColor = [UIColor labelColor];
+    self.pvTitle.numberOfLines = 1;
+
+    self.pvLink = [[UILabel alloc] init];
+    self.pvLink.translatesAutoresizingMaskIntoConstraints = NO;
+    self.pvLink.font = [UIFont systemFontOfSize:11 weight:UIFontWeightMedium];
+    self.pvLink.textColor = [UIColor tertiaryLabelColor];
+    self.pvLink.numberOfLines = 2;
+
+    UIStackView *texts = [[UIStackView alloc] initWithArrangedSubviews:@[self.pvAppName, self.pvTitle, self.pvLink]];
+    texts.axis = UILayoutConstraintAxisVertical;
+    texts.spacing = 3;
+    texts.translatesAutoresizingMaskIntoConstraints = NO;
+    [content addSubview:texts];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [self.pvCover.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:14],
+        [self.pvCover.centerYAnchor constraintEqualToAnchor:content.centerYAnchor],
+        [self.pvCover.widthAnchor constraintEqualToConstant:66],
+        [self.pvCover.heightAnchor constraintEqualToConstant:66],
+        [texts.leadingAnchor constraintEqualToAnchor:self.pvCover.trailingAnchor constant:14],
+        [texts.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-14],
+        [texts.centerYAnchor constraintEqualToAnchor:content.centerYAnchor],
+    ]];
+    return glass;
+}
+
+- (UIView *)fieldRowKey:(NSString *)key icon:(NSString *)icon title:(NSString *)title
+            placeholder:(NSString *)ph keyboard:(UIKeyboardType)kb {
+    UIView *card = [[UIView alloc] init];
+    if (@available(iOS 13.0, *)) card.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
+    else card.backgroundColor = [UIColor whiteColor];
+    AHRRoundContinuous(card, 16);
+    card.translatesAutoresizingMaskIntoConstraints = NO;
+
+    UIImageView *iconV = [[UIImageView alloc] initWithImage:AHRSymbol(icon, 15)];
+    iconV.translatesAutoresizingMaskIntoConstraints = NO;
+    iconV.tintColor = AHRAccent();
+    iconV.contentMode = UIViewContentModeScaleAspectFit;
+
+    UILabel *lab = [[UILabel alloc] init];
+    lab.text = title;
+    lab.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
+    lab.textColor = [UIColor secondaryLabelColor];
+    lab.translatesAutoresizingMaskIntoConstraints = NO;
+
+    UITextField *tf = [[UITextField alloc] init];
+    tf.placeholder = ph;
+    tf.text = self.rule[key] ?: @"";
+    tf.font = [UIFont systemFontOfSize:15.5];
+    tf.textColor = [UIColor labelColor];
+    tf.keyboardType = kb;
+    tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    tf.autocorrectionType = UITextAutocorrectionTypeNo;
+    tf.clearButtonMode = UITextFieldViewModeWhileEditing;
+    tf.delegate = self;
+    tf.translatesAutoresizingMaskIntoConstraints = NO;
+    [tf addTarget:self action:@selector(fieldChanged:) forControlEvents:UIControlEventEditingChanged];
+    self.fields[key] = tf;
+
+    UIStackView *right = [[UIStackView alloc] initWithArrangedSubviews:@[lab, tf]];
+    right.axis = UILayoutConstraintAxisVertical;
+    right.spacing = 2;
+    right.translatesAutoresizingMaskIntoConstraints = NO;
+
+    [card addSubview:iconV];
+    [card addSubview:right];
+    [NSLayoutConstraint activateConstraints:@[
+        [card.heightAnchor constraintGreaterThanOrEqualToConstant:62],
+        [iconV.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16],
+        [iconV.centerYAnchor constraintEqualToAnchor:card.centerYAnchor],
+        [iconV.widthAnchor constraintEqualToConstant:22],
+        [iconV.heightAnchor constraintEqualToConstant:22],
+        [right.leadingAnchor constraintEqualToAnchor:iconV.trailingAnchor constant:12],
+        [right.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-14],
+        [right.topAnchor constraintEqualToAnchor:card.topAnchor constant:10],
+        [right.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-10],
+    ]];
+    return card;
+}
+
+- (UIView *)buildCoverRow {
+    UIView *card = [[UIView alloc] init];
+    if (@available(iOS 13.0, *)) card.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
+    else card.backgroundColor = [UIColor whiteColor];
+    AHRRoundContinuous(card, 16);
+    card.translatesAutoresizingMaskIntoConstraints = NO;
+
+    UIImageView *iconV = [[UIImageView alloc] initWithImage:AHRSymbol(@"photo", 15)];
+    iconV.translatesAutoresizingMaskIntoConstraints = NO;
+    iconV.tintColor = AHRAccent();
+
+    UILabel *lab = [[UILabel alloc] init];
+    lab.text = @"封面图片 (选填)";
+    lab.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
+    lab.textColor = [UIColor secondaryLabelColor];
+    lab.translatesAutoresizingMaskIntoConstraints = NO;
+
+    UIButton *pickBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    [pickBtn setTitle:@"📷 从当前聊天选取" forState:UIControlStateNormal];
+    [pickBtn setTitleColor:AHRAccent() forState:UIControlStateNormal];
+    pickBtn.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+    pickBtn.translatesAutoresizingMaskIntoConstraints = NO;
+    [pickBtn addTarget:self action:@selector(openImagePicker) forControlEvents:UIControlEventTouchUpInside];
+
+    UIView *headerLine = [[UIView alloc] init];
+    headerLine.translatesAutoresizingMaskIntoConstraints = NO;
+    [headerLine addSubview:lab];
+    [headerLine addSubview:pickBtn];
+    [NSLayoutConstraint activateConstraints:@[
+        [lab.leadingAnchor constraintEqualToAnchor:headerLine.leadingAnchor],
+        [lab.centerYAnchor constraintEqualToAnchor:headerLine.centerYAnchor],
+        [pickBtn.trailingAnchor constraintEqualToAnchor:headerLine.trailingAnchor],
+        [pickBtn.centerYAnchor constraintEqualToAnchor:headerLine.centerYAnchor],
+        [headerLine.heightAnchor constraintEqualToConstant:24],
+    ]];
+
+    UITextField *tf = [[UITextField alloc] init];
+    tf.placeholder = @"留空使用默认封面，或点击右上角选取聊天图片";
+    tf.text = self.rule[kMR_cover] ?: @"";
+    tf.font = [UIFont systemFontOfSize:15];
+    tf.textColor = [UIColor labelColor];
+    tf.keyboardType = UIKeyboardTypeURL;
+    tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    tf.autocorrectionType = UITextAutocorrectionTypeNo;
+    tf.clearButtonMode = UITextFieldViewModeWhileEditing;
+    tf.delegate = self;
+    tf.translatesAutoresizingMaskIntoConstraints = NO;
+    [tf addTarget:self action:@selector(fieldChanged:) forControlEvents:UIControlEventEditingChanged];
+    self.fields[kMR_cover] = tf;
+
+    UIStackView *right = [[UIStackView alloc] initWithArrangedSubviews:@[headerLine, tf]];
+    right.axis = UILayoutConstraintAxisVertical;
+    right.spacing = 3;
+    right.translatesAutoresizingMaskIntoConstraints = NO;
+
+    [card addSubview:iconV];
+    [card addSubview:right];
+    [NSLayoutConstraint activateConstraints:@[
+        [card.heightAnchor constraintGreaterThanOrEqualToConstant:68],
+        [iconV.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16],
+        [iconV.centerYAnchor constraintEqualToAnchor:card.centerYAnchor],
+        [iconV.widthAnchor constraintEqualToConstant:22],
+        [iconV.heightAnchor constraintEqualToConstant:22],
+        [right.leadingAnchor constraintEqualToAnchor:iconV.trailingAnchor constant:12],
+        [right.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-14],
+        [right.topAnchor constraintEqualToAnchor:card.topAnchor constant:10],
+        [right.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-10],
+    ]];
+    return card;
+}
+
+- (void)openImagePicker {
+    NSString *cid = AHRGetActiveConversationID();
+    NSArray<AHRChatImageItem *> *images = AHRGetChatImages(cid);
+    if (images.count == 0) {
+        UIAlertController *a = [UIAlertController alertControllerWithTitle:@"未找到聊天图片"
+            message:@"未在当前私信聊天中检测到已发送或接收的图片。\n\n提示：您可以在聊天中先发送一张图片作为素材，然后再次点击此按钮即可直接选取！"
+            preferredStyle:UIAlertControllerStyleAlert];
+        [a addAction:[UIAlertAction actionWithTitle:@"知道了" style:UIAlertActionStyleDefault handler:nil]];
+        [self presentViewController:a animated:YES completion:nil];
+        return;
+    }
+
+    AHRChatImagePickerViewController *picker = [[AHRChatImagePickerViewController alloc] init];
+    picker.items = images;
+    __weak typeof(self) ws = self;
+    picker.onSelect = ^(AHRChatImageItem *item) {
+        ws.fields[kMR_cover].text = item.url;
+        if (item.cachedImage) {
+            ws.pvCover.image = item.cachedImage;
+        }
+        [ws refreshPreview];
+    };
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:picker];
+    nav.modalPresentationStyle = UIModalPresentationPageSheet;
+    [self presentViewController:nav animated:YES completion:nil];
+}
+
+- (void)fieldChanged:(UITextField *)tf { [self refreshPreview]; }
+
+- (void)refreshPreview {
+    NSString *n = self.fields[kMR_name].text;
+    NSString *t = self.fields[kMR_title].text;
+    NSString *l = self.fields[kMR_link].text;
+    NSString *a = self.fields[kMR_appName].text;
+    NSString *c = self.fields[kMR_cover].text;
+
+    self.pvAppName.text = [NSString stringWithFormat:@"🧩 %@ · 规则: %@",
+                           a.length ? a : @"成长伙伴",
+                           n.length ? n : @"未命名"];
+    self.pvTitle.text = t.length ? t : @"点击咨询";
+    self.pvLink.text  = l.length ? l : @"未设置跳转链接";
+
+    if (c.length) {
+        __weak typeof(self) ws = self;
+        AHRAsyncLoadImage(c, ^(UIImage *img) {
+            if (img) ws.pvCover.image = img;
+        });
+    } else {
+        self.pvCover.image = AHRSymbol(@"app.gift.fill", 24);
+    }
+}
+
+- (void)save {
+    NSString *name = [self.fields[kMR_name].text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSString *link = [self.fields[kMR_link].text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (!name.length || !link.length) {
+        UIAlertController *a = [UIAlertController alertControllerWithTitle:@"请完善信息"
+            message:@"「规则名称」和「跳转链接」不能为空！" preferredStyle:UIAlertControllerStyleAlert];
+        [a addAction:[UIAlertAction actionWithTitle:@"好的" style:UIAlertActionStyleDefault handler:nil]];
+        [self presentViewController:a animated:YES completion:nil];
+        return;
+    }
+    for (NSString *k in self.fields) {
+        self.rule[k] = [self.fields[k].text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] ?: @"";
+    }
+    if (self.onSave) self.onSave(self.rule);
+    [self.navigationController popViewControllerAnimated:YES];
+}
+
+- (void)cancel { [self.navigationController popViewControllerAnimated:YES]; }
+
+- (void)deleteRule {
+    if (self.onDelete) self.onDelete();
+    [self.navigationController popViewControllerAnimated:YES];
+}
+
+- (void)testSendCurrentMiniApp {
+    NSString *cid = AHRGetActiveConversationID();
+    if (!cid || cid.length == 0) {
+        UIAlertController *a = [UIAlertController alertControllerWithTitle:@"未检测到当前会话"
+            message:@"请先在任一私信聊天中打开设置，插件才能捕获到会话ID并直接测试发送。" preferredStyle:UIAlertControllerStyleAlert];
+        [a addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDefault handler:nil]];
+        [self presentViewController:a animated:YES completion:nil];
+        return;
+    }
+    for (NSString *k in self.fields) {
+        self.rule[k] = [self.fields[k].text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] ?: @"";
+    }
+    AHRSendMiniAppCard(cid, self.rule);
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"已调用发送小程序"
+        message:[NSString stringWithFormat:@"已向会话 %@ 尝试发送规则【%@】！请返回聊天查看。", cid, [self.rule[kMR_name] length] ? self.rule[kMR_name] : @"默认"]
+        preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:a animated:YES completion:nil];
+}
+
+- (BOOL)textFieldShouldReturn:(UITextField *)tf { [tf resignFirstResponder]; return YES; }
+- (void)textFieldDidBeginEditing:(UITextField *)tf {
+    self.activeField = tf;
+    dispatch_async(dispatch_get_main_queue(), ^{ [self scrollActiveFieldVisible]; });
+}
+
+- (void)kbWillChange:(NSNotification *)n {
+    CGRect endF = [n.userInfo[UIKeyboardFrameEndUserInfoKey] CGRectValue];
+    CGRect endInView = [self.view convertRect:endF fromView:nil];
+    CGFloat overlap = CGRectGetMaxY(self.view.bounds) - CGRectGetMinY(endInView);
+    CGFloat safeBottom = 0;
+    if (@available(iOS 11.0, *)) safeBottom = self.view.safeAreaInsets.bottom;
+    CGFloat bottom = MAX(0, overlap - safeBottom);
+
+    UIEdgeInsets ins = self.scroll.contentInset;
+    ins.bottom = bottom;
+    self.scroll.contentInset = ins;
+    UIEdgeInsets si = self.scroll.verticalScrollIndicatorInsets;
+    si.bottom = bottom;
+    self.scroll.verticalScrollIndicatorInsets = si;
+
+    [self scrollActiveFieldVisible];
+}
+
+- (void)kbWillHide:(NSNotification *)n {
+    UIEdgeInsets ins = self.scroll.contentInset;
+    ins.bottom = 0;
+    self.scroll.contentInset = ins;
+    UIEdgeInsets si = self.scroll.verticalScrollIndicatorInsets;
+    si.bottom = 0;
+    self.scroll.verticalScrollIndicatorInsets = si;
+}
+
+- (void)scrollActiveFieldVisible {
+    if (!self.activeField) return;
+    UIView *card = self.activeField.superview.superview;
+    if (!card) card = self.activeField;
+    CGRect r = [self.scroll convertRect:card.bounds fromView:card];
+    r = CGRectInset(r, 0, -16);
+    [self.scroll scrollRectToVisible:r animated:YES];
+}
+
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+}
+
+@end
+
+#pragma mark - 小程序卡片规则列表主页
+
+@interface AHRMiniAppEditor ()
+@property (nonatomic, strong) NSMutableArray<NSMutableDictionary *> *rules;
+@end
+
+@implementation AHRMiniAppEditor
+
+- (instancetype)init {
+    if (@available(iOS 13.0, *)) return [super initWithStyle:UITableViewStyleInsetGrouped];
+    return [super initWithStyle:UITableViewStyleGrouped];
+}
+
++ (void)present {
+    UIViewController *top = AHRTopVC();
+    if (!top) return;
+    UIViewController *check = top;
+    if ([check isKindOfClass:[UINavigationController class]])
+        check = [(UINavigationController *)check topViewController];
+    if ([check isKindOfClass:[AHRMiniAppEditor class]]) return;
+
+    AHRMiniAppEditor *editor = [[AHRMiniAppEditor alloc] init];
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:editor];
+    nav.modalPresentationStyle = UIModalPresentationFullScreen;
+    if (@available(iOS 13.0, *)) nav.navigationBar.prefersLargeTitles = YES;
+    [top presentViewController:nav animated:YES completion:nil];
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"小程序卡片";
+    if (@available(iOS 11.0, *)) self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeAlways;
+    self.rules = [AHRStore miniAppRules];
+
+    UIBarButtonItem *done = [[UIBarButtonItem alloc] initWithTitle:@"完成"
+        style:UIBarButtonItemStyleDone target:self action:@selector(dismissSelf)];
+    done.tintColor = AHRAccent();
+    self.navigationItem.leftBarButtonItem = done;
+    UIBarButtonItem *add = [[UIBarButtonItem alloc]
+        initWithImage:AHRSymbol(@"plus.circle.fill", 20) style:UIBarButtonItemStylePlain
+        target:self action:@selector(addRule)];
+    add.tintColor = AHRAccent();
+    self.navigationItem.rightBarButtonItem = add;
+
+    [self setupHeader];
+}
+
+- (void)setupHeader {
+    CGFloat W = self.view.bounds.size.width;
+    UIView *header = [[UIView alloc] initWithFrame:CGRectMake(0, 0, W, 140)];
+    header.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+
+    UIVisualEffectView *glass = AHRGlassView();
+    glass.translatesAutoresizingMaskIntoConstraints = NO;
+    [header addSubview:glass];
+    UIView *cv = glass.contentView;
+
+    UIView *badge = [[UIView alloc] init];
+    badge.translatesAutoresizingMaskIntoConstraints = NO;
+    AHRRoundContinuous(badge, 18);
+    CAGradientLayer *g = [CAGradientLayer layer];
+    g.frame = CGRectMake(0, 0, 60, 60);
+    g.colors = @[(id)AHRAccent2().CGColor, (id)AHRAccent().CGColor];
+    g.startPoint = CGPointMake(0,0); g.endPoint = CGPointMake(1,1);
+    g.cornerRadius = 18; g.cornerCurve = kCACornerCurveContinuous;
+    [badge.layer insertSublayer:g atIndex:0];
+    UIImageView *bi = [[UIImageView alloc] initWithImage:AHRSymbol(@"app.gift.fill", 25)];
+    bi.translatesAutoresizingMaskIntoConstraints = NO;
+    bi.tintColor = [UIColor whiteColor];
+    [badge addSubview:bi];
+    [cv addSubview:badge];
+
+    UILabel *t = [[UILabel alloc] init];
+    t.text = @"小程序卡片 · 定制跳网页";
+    t.font = [UIFont systemFontOfSize:17 weight:UIFontWeightBold];
+    t.textColor = [UIColor labelColor];
+    t.translatesAutoresizingMaskIntoConstraints = NO;
+
+    UILabel *s = [[UILabel alloc] init];
+    s.text = @"配置规则名称与目标跳转链接（如 doubaoapps.com），点击「发送小程序」即可选择规则发出 Type 110 小程序卡片。";
+    s.font = [UIFont systemFontOfSize:12.5];
+    s.textColor = [UIColor secondaryLabelColor];
+    s.numberOfLines = 0;
+    s.translatesAutoresizingMaskIntoConstraints = NO;
+
+    UIStackView *texts = [[UIStackView alloc] initWithArrangedSubviews:@[t, s]];
+    texts.axis = UILayoutConstraintAxisVertical;
+    texts.spacing = 5;
+    texts.alignment = UIStackViewAlignmentLeading;
+    texts.translatesAutoresizingMaskIntoConstraints = NO;
+    [cv addSubview:texts];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [glass.topAnchor constraintEqualToAnchor:header.topAnchor constant:8],
+        [glass.leadingAnchor constraintEqualToAnchor:header.leadingAnchor constant:16],
+        [glass.trailingAnchor constraintEqualToAnchor:header.trailingAnchor constant:-16],
+        [glass.bottomAnchor constraintEqualToAnchor:header.bottomAnchor constant:-8],
+        [badge.leadingAnchor constraintEqualToAnchor:cv.leadingAnchor constant:16],
+        [badge.centerYAnchor constraintEqualToAnchor:cv.centerYAnchor],
+        [badge.widthAnchor constraintEqualToConstant:60],
+        [badge.heightAnchor constraintEqualToConstant:60],
+        [bi.centerXAnchor constraintEqualToAnchor:badge.centerXAnchor],
+        [bi.centerYAnchor constraintEqualToAnchor:badge.centerYAnchor],
+        [texts.leadingAnchor constraintEqualToAnchor:badge.trailingAnchor constant:14],
+        [texts.trailingAnchor constraintEqualToAnchor:cv.trailingAnchor constant:-16],
+        [texts.centerYAnchor constraintEqualToAnchor:cv.centerYAnchor],
+    ]];
+
+    self.tableView.tableHeaderView = header;
+}
+
+- (void)dismissSelf { [self dismissViewControllerAnimated:YES completion:nil]; }
+
+- (void)persist { [AHRStore saveMiniAppRules:self.rules]; }
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)t { return 1; }
+- (NSInteger)tableView:(UITableView *)t numberOfRowsInSection:(NSInteger)s {
+    return self.rules.count + 1;
+}
+- (NSString *)tableView:(UITableView *)t titleForHeaderInSection:(NSInteger)s {
+    return @"小程序规则列表";
+}
+- (NSString *)tableView:(UITableView *)t titleForFooterInSection:(NSInteger)s {
+    return @"左滑可删除规则；修改后可在聊天「+」面板点击「发送小程序」直接发出。";
+}
+
+- (UITableViewCell *)tableView:(UITableView *)t cellForRowAtIndexPath:(NSIndexPath *)ip {
+    if (ip.row == (NSInteger)self.rules.count) {
+        UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+        c.imageView.image = AHRSymbol(@"plus.circle.fill", 22);
+        c.imageView.tintColor = AHRAccent();
+        c.textLabel.text = @"添加小程序规则";
+        c.textLabel.textColor = AHRAccent();
+        c.textLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
+        return c;
+    }
+
+    UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
+    NSDictionary *r = self.rules[ip.row];
+    c.imageView.image = AHRSymbol(@"app.gift.fill", 24);
+    c.imageView.tintColor = AHRAccent2();
+    c.textLabel.text = [r[kMR_name] length] ? r[kMR_name] : @"未命名规则";
+    c.textLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
+
+    NSString *title = [r[kMR_title] length] ? r[kMR_title] : @"点击咨询";
+    NSString *link  = [r[kMR_link] length] ? r[kMR_link] : @"未设置链接";
+    c.detailTextLabel.text = [NSString stringWithFormat:@"%@ · %@", title, link];
+    c.detailTextLabel.textColor = [UIColor secondaryLabelColor];
+    c.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    return c;
+}
+
+- (void)tableView:(UITableView *)t didSelectRowAtIndexPath:(NSIndexPath *)ip {
+    [t deselectRowAtIndexPath:ip animated:YES];
+    if (ip.row == (NSInteger)self.rules.count) [self addRule];
+    else [self editRuleAtIndex:ip.row];
+}
+
+- (BOOL)tableView:(UITableView *)t canEditRowAtIndexPath:(NSIndexPath *)ip {
+    return ip.row < (NSInteger)self.rules.count;
+}
+- (void)tableView:(UITableView *)t commitEditingStyle:(UITableViewCellEditingStyle)style
+                                 forRowAtIndexPath:(NSIndexPath *)ip {
+    if (style == UITableViewCellEditingStyleDelete) {
+        [self.rules removeObjectAtIndex:ip.row];
+        [self persist];
+        [t deleteRowsAtIndexPaths:@[ip] withRowAnimation:UITableViewRowAnimationAutomatic];
+    }
+}
+
+- (void)addRule {
+    NSMutableDictionary *r = [@{
+        kMR_name:    @"",
+        kMR_link:    @"",
+        kMR_title:   @"点击咨询",
+        kMR_cover:   @"",
+        kMR_appId:   @"ttdffea94340c22af901",
+        kMR_appName: @"成长伙伴"
+    } mutableCopy];
+    __weak typeof(self) ws = self;
+    AHRMiniAppRuleEditViewController *vc = [AHRMiniAppRuleEditViewController new];
+    vc.rule = r;
+    vc.onSave = ^(NSMutableDictionary *saved) {
+        [ws.rules addObject:saved];
+        [ws persist];
+        [ws.tableView reloadData];
+    };
+    [self.navigationController pushViewController:vc animated:YES];
+}
+
+- (void)editRuleAtIndex:(NSInteger)idx {
+    if (idx < 0 || idx >= (NSInteger)self.rules.count) return;
+    __weak typeof(self) ws = self;
+    AHRMiniAppRuleEditViewController *vc = [AHRMiniAppRuleEditViewController new];
+    vc.rule = [self.rules[idx] mutableCopy];
+    vc.onSave = ^(NSMutableDictionary *saved) {
+        if (idx < (NSInteger)ws.rules.count) ws.rules[idx] = saved;
+        [ws persist];
+        [ws.tableView reloadData];
+    };
+    vc.onDelete = ^{
+        if (idx < (NSInteger)ws.rules.count) [ws.rules removeObjectAtIndex:idx];
+        [ws persist];
+        [ws.tableView reloadData];
+    };
+    [self.navigationController pushViewController:vc animated:YES];
+}
+
+@end
+
 #pragma mark - 取顶层 VC（供 +present 用）
 
 static UIViewController *AHRTopVC(void) {
